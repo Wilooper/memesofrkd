@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Admin — MEMEsofRKD</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+  <div class="page-shell">
+    <header class="site-header">
+      <div class="container header-inner">
+        <a href="/" class="brand" aria-label="MEMEsofRKD Home">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <span class="brand-name">MEMEsofRKD</span>
+        </a>
+        <nav class="header-nav" aria-label="Admin navigation">
+          <a href="/" class="nav-link">Listening Room</a>
+          <span id="admin-user-badge" class="pill pill-lavender hidden"></span>
+          <button type="button" id="admin-logout-btn" class="btn btn-secondary btn-sm hidden">Sign out</button>
+        </nav>
+      </div>
+    </header>
+
+    <main class="container main-content">
+      <!-- Session Check Loading -->
+      <section id="admin-checking" class="state-card" aria-live="polite">
+        <div class="spinner" aria-hidden="true"></div>
+        <p class="state-title">Checking session</p>
+      </section>
+
+      <!-- Login Panel -->
+      <section id="admin-login-section" class="auth-card hidden" aria-label="Administrator Sign In">
+        <h1 class="auth-title">Administrator Sign In</h1>
+        <p class="auth-subtitle">Manage MEMEsofRKD recordings, media uploads, and listener comments.</p>
+
+        <form id="admin-login-form" class="stacked-form" novalidate>
+          <div class="field-group">
+            <label for="login-username" class="field-label">Username</label>
+            <input
+              type="text"
+              id="login-username"
+              name="username"
+              class="text-input"
+              required
+              autocomplete="username"
+              maxlength="100"
+            >
+          </div>
+
+          <div class="field-group">
+            <label for="login-password" class="field-label">Password</label>
+            <input
+              type="password"
+              id="login-password"
+              name="password"
+              class="text-input"
+              required
+              autocomplete="current-password"
+              maxlength="200"
+            >
+          </div>
+
+          <p id="login-error" class="form-feedback form-feedback-error" role="alert"></p>
+
+          <button type="submit" id="login-submit-btn" class="btn btn-primary btn-full">Sign in</button>
+        </form>
+      </section>
+
+      <!-- Authenticated Dashboard -->
+      <div id="admin-dashboard" class="admin-dashboard hidden">
+        <div class="admin-top-bar">
+          <div>
+            <h1 class="dashboard-title">Studio Manager</h1>
+            <p class="dashboard-subtitle">Upload media directly to private Azure Blob Storage and manage recording metadata.</p>
+          </div>
+          <div class="admin-top-actions">
+            <button type="button" id="refresh-subtitles-btn" class="btn btn-secondary btn-sm">Refresh subtitle status</button>
+            <button type="button" id="new-recording-btn" class="btn btn-primary btn-sm">New recording</button>
+          </div>
+        </div>
+
+        <div id="admin-notice" class="inline-banner hidden" role="status" aria-live="polite"></div>
+
+        <!-- Direct Upload + Recording Form -->
+        <section id="recording-editor-section" class="content-section" aria-label="Recording Editor">
+          <div class="section-header">
+            <h2 class="section-title" id="editor-heading">Add Recording</h2>
+            <button type="button" id="editor-reset-btn" class="link-btn">Reset form</button>
+          </div>
+
+          <!-- Direct Azure Upload Strip -->
+          <div class="upload-grid">
+            <div class="upload-box">
+              <p class="upload-title">Audio file</p>
+              <p class="upload-hint">.m4a, .mp3, .wav, .ogg, .aac, .flac</p>
+              <input type="file" id="upload-audio-input" accept=".m4a,.mp3,.wav,.ogg,.aac,.flac,.opus,.webm,audio/*" class="file-input">
+              <button type="button" id="upload-audio-btn" class="btn btn-secondary btn-sm">Upload audio</button>
+              <p id="upload-audio-status" class="upload-status"></p>
+            </div>
+
+            <div class="upload-box">
+              <p class="upload-title">Cover image</p>
+              <p class="upload-hint">.jpg, .jpeg, .png, .webp</p>
+              <input type="file" id="upload-cover-input" accept=".jpg,.jpeg,.png,.webp,image/*" class="file-input">
+              <button type="button" id="upload-cover-btn" class="btn btn-secondary btn-sm">Upload cover</button>
+              <p id="upload-cover-status" class="upload-status"></p>
+            </div>
+
+            <div class="upload-box">
+              <p class="upload-title">Subtitle file</p>
+              <p class="upload-hint">Matching .vtt filename (e.g. recording-final.vtt)</p>
+              <input type="file" id="upload-subtitle-input" accept=".vtt,text/vtt" class="file-input">
+              <button type="button" id="upload-subtitle-btn" class="btn btn-secondary btn-sm">Upload subtitle</button>
+              <p id="upload-subtitle-status" class="upload-status"></p>
+            </div>
+          </div>
+
+          <form id="recording-form" class="stacked-form" novalidate>
+            <input type="hidden" id="rec-edit-id" value="">
+
+            <div class="form-grid-two">
+              <div class="field-group">
+                <label for="rec-title" class="field-label">Title</label>
+                <input type="text" id="rec-title" class="text-input" required maxlength="160" placeholder="Recording title">
+              </div>
+
+              <div class="field-group">
+                <label for="rec-status" class="field-label">Publication status</label>
+                <select id="rec-status" class="text-input">
+                  <option value="draft">Draft</option>
+                  <option value="published">Published</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="field-group">
+              <label for="rec-description" class="field-label">Description</label>
+              <textarea id="rec-description" class="textarea-input" rows="3" maxlength="2000" placeholder="Notes about this recording..."></textarea>
+            </div>
+
+            <div class="form-grid-three">
+              <div class="field-group">
+                <label for="rec-audio-blob" class="field-label">Audio blob filename</label>
+                <input type="text" id="rec-audio-blob" class="text-input" required maxlength="200" placeholder="recording-final.m4a">
+              </div>
+
+              <div class="field-group">
+                <label for="rec-cover-blob" class="field-label">Cover blob filename (optional)</label>
+                <input type="text" id="rec-cover-blob" class="text-input" maxlength="200" placeholder="recording-final.jpg">
+              </div>
+
+              <div class="field-group">
+                <label for="rec-duration" class="field-label">Duration (seconds)</label>
+                <input type="number" id="rec-duration" class="text-input" min="0" max="86400" step="1" value="0">
+              </div>
+            </div>
+
+            <div class="form-actions">
+              <p id="recording-form-feedback" class="form-feedback" aria-live="polite"></p>
+              <button type="submit" id="rec-save-btn" class="btn btn-primary">Save recording</button>
+            </div>
+          </form>
+        </section>
+
+        <!-- Preview Bar -->
+        <section id="admin-preview-section" class="content-section hidden" aria-label="Recording Preview">
+          <div class="section-header">
+            <h2 class="section-title" id="preview-title">Preview</h2>
+            <button type="button" id="preview-close-btn" class="link-btn">Close preview</button>
+          </div>
+          <audio id="admin-preview-audio" controls preload="metadata" class="preview-audio-el"></audio>
+        </section>
+
+        <!-- Recordings Table -->
+        <section class="content-section" aria-label="Manage Recordings">
+          <div class="section-header">
+            <h2 class="section-title">Recordings</h2>
+            <span id="admin-recordings-count" class="section-meta"></span>
+          </div>
+          <div id="admin-recordings-empty" class="inline-state hidden">No recordings created yet.</div>
+          <div class="table-wrap">
+            <table class="admin-table" id="admin-recordings-table">
+              <thead>
+                <tr>
+                  <th>Title</th>
+                  <th>Audio Blob</th>
+                  <th>Subtitles</th>
+                  <th>Status</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="admin-recordings-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Comment Moderation -->
+        <section class="content-section" aria-label="Comment Moderation">
+          <div class="section-header">
+            <h2 class="section-title">Comment Moderation</h2>
+            <span id="admin-comments-count" class="section-meta"></span>
+          </div>
+          <div id="admin-comments-empty" class="inline-state hidden">No comments submitted yet.</div>
+          <ul id="admin-comments-list" class="admin-comments-list" role="list"></ul>
+        </section>
+      </div>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <span>MEMEsofRKD Admin</span>
+        <span class="footer-note">Private Media &amp; Metadata Console</span>
+      </div>
+    </footer>
+  </div>
+
+  <script src="/js/api.js" defer></script>
+  <script src="/js/admin.js" defer></script>
+</body>
+</html>

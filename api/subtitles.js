@@ -1,0 +1,173 @@
+'use strict';
+
+const { getCollections } = require('../lib/mongodb');
+const { blobExists, generateReadSasUrl, downloadSmallTextBlob } = require('../lib/azure');
+const { getAdminSession } = require('../lib/auth');
+const {
+  isValidRecordingId,
+  deriveSubtitleBlobName,
+  validateWebVttContent,
+} = require('../lib/validation');
+const { allowMethods, sendJson, sendError, handleUnexpectedError } = require('../lib/responses');
+
+module.exports = async function handler(req, res) {
+  if (!allowMethods(req, res, ['GET'])) return;
+
+  try {
+    const id = typeof req.query.id === 'string' ? req.query.id.trim() : '';
+    if (!isValidRecordingId(id)) {
+      return sendError(res, 400, 'INVALID_ID', 'A valid recording id query parameter is required.');
+    }
+
+    const { recordings } = await getCollections();
+    const recording = await recordings.findOne(
+      { recordingId: id },
+      {
+        projection: {
+          _id: 0,
+          recordingId: 1,
+          status: 1,
+          audioBlobName: 1,
+          subtitleFilename: 1,
+          subtitleAvailable: 1,
+        },
+      }
+    );
+
+    if (!recording) {
+      return sendError(res, 404, 'NOT_FOUND', 'Recording not found.');
+    }
+
+    if (recording.status !== 'published') {
+      const adminSession = getAdminSession(req);
+      if (!adminSession) {
+        return sendError(res, 404, 'NOT_FOUND', 'Recording not found.');
+      }
+    }
+
+    const subtitleFilename = deriveSubtitleBlobName(recording.audioBlobName);
+    if (!subtitleFilename) {
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          recordingId: recording.recordingId,
+          subtitleAvailable: false,
+          subtitleFilename: null,
+          url: null,
+          reason: 'Unable to derive subtitle filename from audio blob name.',
+        },
+        'private, max-age=30'
+      );
+    }
+
+    const exists = await blobExists('subtitles', subtitleFilename);
+    if (!exists) {
+      if (recording.subtitleAvailable !== false || recording.subtitleFilename !== subtitleFilename) {
+        await recordings.updateOne(
+          { recordingId: recording.recordingId },
+          {
+            $set: {
+              subtitleFilename,
+              subtitleAvailable: false,
+              subtitleCheckedAt: new Date(),
+            },
+          }
+        );
+      }
+
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          recordingId: recording.recordingId,
+          subtitleAvailable: false,
+          subtitleFilename,
+          url: null,
+        },
+        'private, max-age=30'
+      );
+    }
+
+    // Validate WebVTT structure before exposing track to the browser
+    try {
+      const rawVtt = await downloadSmallTextBlob('subtitles', subtitleFilename);
+      const vttCheck = validateWebVttContent(rawVtt);
+      if (!vttCheck.valid) {
+        await recordings.updateOne(
+          { recordingId: recording.recordingId },
+          {
+            $set: {
+              subtitleFilename,
+              subtitleAvailable: false,
+              subtitleCheckedAt: new Date(),
+            },
+          }
+        );
+
+        return sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            recordingId: recording.recordingId,
+            subtitleAvailable: false,
+            subtitleFilename,
+            url: null,
+            reason: vttCheck.reason,
+          },
+          'private, max-age=30'
+        );
+      }
+    } catch (_) {
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          recordingId: recording.recordingId,
+          subtitleAvailable: false,
+          subtitleFilename,
+          url: null,
+          reason: 'Subtitle file could not be validated.',
+        },
+        'private, max-age=15'
+      );
+    }
+
+    const sas = await generateReadSasUrl('subtitles', subtitleFilename, {
+      contentType: 'text/vtt; charset=utf-8',
+    });
+
+    if (recording.subtitleAvailable !== true || recording.subtitleFilename !== subtitleFilename) {
+      await recordings.updateOne(
+        { recordingId: recording.recordingId },
+        {
+          $set: {
+            subtitleFilename,
+            subtitleAvailable: true,
+            subtitleCheckedAt: new Date(),
+          },
+        }
+      );
+    }
+
+    sendJson(
+      res,
+      200,
+      {
+        ok: true,
+        recordingId: recording.recordingId,
+        subtitleAvailable: true,
+        subtitleFilename,
+        url: sas.url,
+        expiresAt: sas.expiresAt,
+      },
+      'private, no-store'
+    );
+  } catch (err) {
+    handleUnexpectedError(res, err, 'GET /api/subtitles');
+  }
+};

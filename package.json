@@ -1,0 +1,22 @@
+{
+  "name": "memesof-rkd-audio-player",
+  "version": "1.0.0",
+  "description": "MEMEsofRKD - Minimal, lightweight vanilla JavaScript audio player with Vercel Serverless Functions, MongoDB Atlas, and private Azure Blob Storage.",
+  "private": true,
+  "scripts": {
+    "dev": "vercel dev",
+    "test": "node tests/run-tests.js",
+    "hash-password": "node scripts/hash-password.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "@azure/storage-blob": "^12.24.0",
+    "bcryptjs": "^2.4.3",
+    "mongodb": "^6.9.0"
+  },
+  "devDependencies": {
+    "vercel": "^37.0.0"
+  }
+}
