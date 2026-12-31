@@ -23,8 +23,8 @@
   }
 
   function showPostsMenu({ updateHash = true } = {}) {
-    if (player && player.audio) {
-      player.audio.pause();
+    if (player) {
+      player.stopAndClear();
     }
     state.activeIndex = -1;
     ui.showOnlyGlobalState('posts');
@@ -34,10 +34,24 @@
     global.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
+  /**
+   * Quietly pre-warms Vercel's Edge cache for the first audio post so playback starts quickly.
+   */
+  function prewarmFirstAudioPost(recordings) {
+    const firstAudio = recordings.find((r) => r.postType !== 'picture' && r.fastStreamUrl);
+    if (!firstAudio) return;
+    fetch(firstAudio.fastStreamUrl, {
+      method: 'GET',
+      headers: { Range: 'bytes=0-131071' },
+      credentials: 'same-origin',
+    }).catch(() => {});
+  }
+
   async function openPostInPlayer(index, { autoplay = false, updateHash = true } = {}) {
     if (index < 0 || index >= state.recordings.length) return;
     state.activeIndex = index;
     const recording = state.recordings[index];
+    const isPicture = recording.postType === 'picture';
 
     ui.showOnlyGlobalState('player');
     ui.renderRecordingHeader(recording, index, state.recordings.length);
@@ -49,12 +63,20 @@
       }
     }
 
-    player.setNavigationState({
-      canPrev: index > 0,
-      canNext: index < state.recordings.length - 1,
-    });
+    const canPrev = index > 0;
+    const canNext = index < state.recordings.length - 1;
+    player.setNavigationState({ canPrev, canNext });
 
-    await player.loadRecording(recording, { autoplay });
+    const picPrev = document.getElementById('pic-prev-btn');
+    const picNext = document.getElementById('pic-next-btn');
+    if (picPrev) picPrev.disabled = !canPrev;
+    if (picNext) picNext.disabled = !canNext;
+
+    if (isPicture) {
+      player.stopAndClear();
+    } else {
+      await player.loadRecording(recording, { autoplay });
+    }
 
     if (state.features.enableLikes) {
       loadLikes(recording.recordingId);
@@ -238,6 +260,7 @@
         openPostInPlayer(idx, { autoplay: true, updateHash: true });
       });
 
+      prewarmFirstAudioPost(state.recordings);
       syncRouteFromHash();
     } catch (err) {
       const msgEl = document.getElementById('app-error-message');
@@ -247,15 +270,17 @@
   }
 
   document.addEventListener('DOMContentLoaded', () => {
+    const navigatePost = (delta) => {
+      const nextIndex = state.activeIndex + delta;
+      if (nextIndex >= 0 && nextIndex < state.recordings.length) {
+        openPostInPlayer(nextIndex, { autoplay: true, updateHash: true });
+      }
+    };
+
     player = new global.AudioPlayerController({
       api,
       ui,
-      onNavigate: (delta) => {
-        const nextIndex = state.activeIndex + delta;
-        if (nextIndex >= 0 && nextIndex < state.recordings.length) {
-          openPostInPlayer(nextIndex, { autoplay: true, updateHash: true });
-        }
-      },
+      onNavigate: navigatePost,
     });
 
     document.getElementById('app-retry-btn').addEventListener('click', initApp);
@@ -265,6 +290,8 @@
       evt.preventDefault();
       showPostsMenu();
     });
+    document.getElementById('pic-prev-btn').addEventListener('click', () => navigatePost(-1));
+    document.getElementById('pic-next-btn').addEventListener('click', () => navigatePost(1));
     document.getElementById('like-btn').addEventListener('click', handleLikeClick);
     document.getElementById('comment-form').addEventListener('submit', handleCommentSubmit);
     document.getElementById('comment-text').addEventListener('input', updateCommentCharCount);

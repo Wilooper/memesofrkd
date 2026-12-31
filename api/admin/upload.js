@@ -17,6 +17,7 @@ const {
 const MEDIA_TYPE_TO_CONTAINER = {
   audio: 'audio',
   cover: 'covers',
+  picture: 'pictures',
   subtitle: 'subtitles',
 };
 
@@ -49,7 +50,7 @@ module.exports = async function handler(req, res) {
         res,
         400,
         'INVALID_MEDIA_TYPE',
-        'mediaType must be one of "audio", "cover", or "subtitle".'
+        'mediaType must be one of "audio", "cover", "picture", or "subtitle".'
       );
     }
 

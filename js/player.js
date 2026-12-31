@@ -46,7 +46,7 @@
       this.subtitleAvailable = false;
       this.subtitlesEnabled = false;
       this.activeTrackEl = null;
-      this.sasRetryAttempted = false;
+      this.directFallbackAttempted = false;
       this.lastSavedPositionSec = 0;
 
       this.restorePreferences();
@@ -65,9 +65,7 @@
           this.audio.playbackRate = savedSpeed;
           this.speedSelect.value = String(savedSpeed);
         }
-      } catch (_) {
-        // Ignore storage restrictions
-      }
+      } catch (_) {}
       this.syncVolumeIcons();
     }
 
@@ -123,7 +121,6 @@
         }
       });
 
-      // Native Audio API Events
       this.audio.addEventListener('loadstart', () => this.setLoading(true));
       this.audio.addEventListener('waiting', () => this.setLoading(true));
       this.audio.addEventListener('canplay', () => {
@@ -134,7 +131,6 @@
       this.audio.addEventListener('loadedmetadata', () => {
         this.updateDurationDisplay();
         this.restorePlaybackPosition();
-        // Ensure selected playback speed persists across source switches
         this.audio.playbackRate = Number.parseFloat(this.speedSelect.value) || 1;
       });
 
@@ -153,9 +149,17 @@
       });
 
       this.audio.addEventListener('error', () => this.handleAudioError());
-
-      // Keyboard Shortcuts
       document.addEventListener('keydown', (evt) => this.handleKeydown(evt));
+    }
+
+    stopAndClear() {
+      this.audio.pause();
+      this.audio.removeAttribute('src');
+      this.audio.load();
+      this.currentRecording = null;
+      this.resetSubtitlesUI();
+      this.hideBanner();
+      this.setLoading(false);
     }
 
     setNavigationState({ canPrev, canNext }) {
@@ -185,9 +189,7 @@
         const end = this.audio.buffered.end(this.audio.buffered.length - 1);
         const pct = Math.min(100, Math.max(0, (end / dur) * 100));
         this.seekBuffered.style.width = `${pct}%`;
-      } catch (_) {
-        // Ignore range read error
-      }
+      } catch (_) {}
     }
 
     handleTimeUpdate() {
@@ -291,7 +293,7 @@
 
     async loadRecording(recording, { autoplay = false } = {}) {
       this.currentRecording = recording;
-      this.sasRetryAttempted = false;
+      this.directFallbackAttempted = false;
       this.lastSavedPositionSec = 0;
 
       this.audio.pause();
@@ -302,44 +304,35 @@
       this.currentTimeEl.textContent = '0:00';
       this.totalDurationEl.textContent = this.ui.formatTime(recording.duration || 0);
       this.setLoading(true);
-      this.showBanner('Preparing secure audio stream...');
+      this.hideBanner();
 
-      try {
-        const [audioData, subtitleData] = await Promise.all([
-          this.api.fetchAudioUrl(recording.recordingId),
-          this.api.fetchSubtitles(recording.recordingId).catch(() => ({
-            subtitleAvailable: false,
-            url: null,
-          })),
-        ]);
+      // Start immediately via Vercel Edge-cached fast-start endpoint (no extra JSON round-trip)
+      const fastUrl =
+        recording.fastStreamUrl ||
+        `/api/audio-fast?id=${encodeURIComponent(recording.recordingId)}`;
 
-        // Abort if user switched tracks while loading
-        if (!this.currentRecording || this.currentRecording.recordingId !== recording.recordingId) {
-          return;
-        }
+      this.audio.src = fastUrl;
+      this.audio.load();
 
-        // Stream directly from Azure Blob Storage SAS URL (HTTP Range preserved natively)
-        this.audio.src = audioData.url;
-        this.audio.load();
-
-        if (subtitleData && subtitleData.subtitleAvailable && subtitleData.url) {
-          this.attachSubtitleTrack(subtitleData.url);
-        }
-
-        this.hideBanner();
-        if (autoplay) {
-          try {
-            await this.audio.play();
-          } catch (_) {
-            // Browser autoplay restriction; user can tap Play
+      // Fetch subtitles asynchronously in the background so they never delay audio startup
+      this.api
+        .fetchSubtitles(recording.recordingId)
+        .then((subtitleData) => {
+          if (!this.currentRecording || this.currentRecording.recordingId !== recording.recordingId) {
+            return;
           }
+          if (subtitleData && subtitleData.subtitleAvailable && subtitleData.url) {
+            this.attachSubtitleTrack(subtitleData.url);
+          }
+        })
+        .catch(() => {});
+
+      if (autoplay) {
+        try {
+          await this.audio.play();
+        } catch (_) {
+          // Autoplay blocked by browser policy; user can click Play
         }
-      } catch (err) {
-        this.setLoading(false);
-        this.showBanner(err.message || 'Unable to load audio stream.', {
-          isError: true,
-          showRetry: true,
-        });
       }
     }
 
@@ -351,7 +344,6 @@
       track.src = vttUrl;
 
       track.addEventListener('error', () => {
-        // Gracefully hide subtitle controls if VTT fails to load
         this.resetSubtitlesUI();
       });
 
@@ -438,10 +430,12 @@
     }
 
     async handleAudioError() {
+      if (!this.currentRecording) return;
       this.setLoading(false);
-      // If a temporary SAS URL expired while paused, automatically refresh once
-      if (this.currentRecording && !this.sasRetryAttempted) {
-        this.sasRetryAttempted = true;
+
+      // Automatic fallback from /api/audio-fast directly to Azure SAS URL
+      if (!this.directFallbackAttempted) {
+        this.directFallbackAttempted = true;
         const resumeAt = this.audio.currentTime || 0;
         try {
           const fresh = await this.api.fetchAudioUrl(this.currentRecording.recordingId);
@@ -451,9 +445,7 @@
             this.audio.currentTime = resumeAt;
           }
           return;
-        } catch (_) {
-          // Fall through to error banner
-        }
+        } catch (_) {}
       }
 
       this.showBanner('Audio playback encountered an error. Check your network and retry.', {
@@ -463,6 +455,7 @@
     }
 
     handleKeydown(evt) {
+      if (!this.currentRecording) return;
       const tag = (evt.target && evt.target.tagName) || '';
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || evt.target.isContentEditable) {
         return;

@@ -39,6 +39,13 @@
     document.getElementById('admin-notice').classList.add('hidden');
   }
 
+  function syncPostTypeFields() {
+    const postType = document.getElementById('rec-post-type').value;
+    const isPicture = postType === 'picture';
+    document.getElementById('audio-fields-group').classList.toggle('hidden', isPicture);
+    document.getElementById('picture-fields-group').classList.toggle('hidden', !isPicture);
+  }
+
   function detectAudioDuration(file) {
     return new Promise((resolve) => {
       const url = URL.createObjectURL(file);
@@ -90,7 +97,12 @@
         document.getElementById(targetFieldId).value = tokenData.blobName;
       }
 
-      if (mediaType === 'audio') {
+      if (mediaType === 'picture') {
+        document.getElementById('rec-post-type').value = 'picture';
+        syncPostTypeFields();
+      } else if (mediaType === 'audio') {
+        document.getElementById('rec-post-type').value = 'audio';
+        syncPostTypeFields();
         const durationSec = await detectAudioDuration(file);
         if (durationSec > 0) {
           document.getElementById('rec-duration').value = String(durationSec);
@@ -107,26 +119,33 @@
   function resetRecordingForm() {
     document.getElementById('rec-edit-id').value = '';
     document.getElementById('rec-title').value = '';
+    document.getElementById('rec-post-type').value = 'audio';
     document.getElementById('rec-description').value = '';
     document.getElementById('rec-audio-blob').value = '';
     document.getElementById('rec-cover-blob').value = '';
+    document.getElementById('rec-picture-blob').value = '';
     document.getElementById('rec-duration').value = '0';
-    document.getElementById('rec-status').value = 'draft';
-    document.getElementById('editor-heading').textContent = 'Add Recording';
-    document.getElementById('rec-save-btn').textContent = 'Save recording';
+    document.getElementById('rec-status').value = 'published';
+    document.getElementById('editor-heading').textContent = 'Create Post';
+    document.getElementById('rec-save-btn').textContent = 'Save post';
     document.getElementById('recording-form-feedback').textContent = '';
+    syncPostTypeFields();
   }
 
   function populateFormForEdit(rec) {
+    const isPicture = rec.postType === 'picture';
     document.getElementById('rec-edit-id').value = rec.recordingId;
     document.getElementById('rec-title').value = rec.title || '';
+    document.getElementById('rec-post-type').value = isPicture ? 'picture' : 'audio';
     document.getElementById('rec-description').value = rec.description || '';
     document.getElementById('rec-audio-blob').value = rec.audioBlobName || '';
     document.getElementById('rec-cover-blob').value = rec.coverBlobName || '';
+    document.getElementById('rec-picture-blob').value = rec.pictureBlobName || '';
     document.getElementById('rec-duration').value = String(rec.duration || 0);
     document.getElementById('rec-status').value = rec.status || 'draft';
-    document.getElementById('editor-heading').textContent = `Edit Recording: ${rec.title}`;
-    document.getElementById('rec-save-btn').textContent = 'Update recording';
+    document.getElementById('editor-heading').textContent = `Edit Post: ${rec.title}`;
+    document.getElementById('rec-save-btn').textContent = 'Update post';
+    syncPostTypeFields();
     document.getElementById('recording-editor-section').scrollIntoView({ behavior: 'smooth' });
   }
 
@@ -161,20 +180,32 @@
     emptyEl.classList.add('hidden');
 
     state.recordings.forEach((rec) => {
+      const isPicture = rec.postType === 'picture';
       const tr = document.createElement('tr');
 
       const tdTitle = document.createElement('td');
       tdTitle.textContent = rec.title;
 
-      const tdAudio = document.createElement('td');
-      tdAudio.textContent = rec.audioBlobName || '';
+      const tdType = document.createElement('td');
+      const typePill = document.createElement('span');
+      typePill.className = 'pill ' + (isPicture ? 'pill-peach' : 'pill-rose');
+      typePill.textContent = isPicture ? 'Picture' : 'Audio';
+      tdType.appendChild(typePill);
+
+      const tdMedia = document.createElement('td');
+      tdMedia.textContent = isPicture ? rec.pictureBlobName || '' : rec.audioBlobName || '';
 
       const tdSub = document.createElement('td');
       const subPill = document.createElement('span');
-      subPill.className = 'pill ' + (rec.subtitleAvailable ? 'pill-lavender' : 'pill-muted');
-      subPill.textContent = rec.subtitleAvailable
-        ? `Available (${rec.subtitleFilename || '.vtt'})`
-        : 'Not found';
+      if (isPicture) {
+        subPill.className = 'pill pill-muted';
+        subPill.textContent = 'Not applicable';
+      } else {
+        subPill.className = 'pill ' + (rec.subtitleAvailable ? 'pill-lavender' : 'pill-muted');
+        subPill.textContent = rec.subtitleAvailable
+          ? `Available (${rec.subtitleFilename || '.vtt'})`
+          : 'Not found';
+      }
       tdSub.appendChild(subPill);
 
       const tdStatus = document.createElement('td');
@@ -208,11 +239,17 @@
         }
       });
 
-      const previewBtn = document.createElement('button');
-      previewBtn.type = 'button';
-      previewBtn.className = 'btn btn-secondary btn-sm';
-      previewBtn.textContent = 'Preview';
-      previewBtn.addEventListener('click', () => previewRecording(rec));
+      actionsWrap.appendChild(editBtn);
+      actionsWrap.appendChild(toggleBtn);
+
+      if (!isPicture) {
+        const previewBtn = document.createElement('button');
+        previewBtn.type = 'button';
+        previewBtn.className = 'btn btn-secondary btn-sm';
+        previewBtn.textContent = 'Preview';
+        previewBtn.addEventListener('click', () => previewRecording(rec));
+        actionsWrap.appendChild(previewBtn);
+      }
 
       const deleteBtn = document.createElement('button');
       deleteBtn.type = 'button';
@@ -231,14 +268,12 @@
         }
       });
 
-      actionsWrap.appendChild(editBtn);
-      actionsWrap.appendChild(toggleBtn);
-      actionsWrap.appendChild(previewBtn);
       actionsWrap.appendChild(deleteBtn);
       tdActions.appendChild(actionsWrap);
 
       tr.appendChild(tdTitle);
-      tr.appendChild(tdAudio);
+      tr.appendChild(tdType);
+      tr.appendChild(tdMedia);
       tr.appendChild(tdSub);
       tr.appendChild(tdStatus);
       tr.appendChild(tdActions);
@@ -350,19 +385,36 @@
     const feedback = document.getElementById('recording-form-feedback');
     const saveBtn = document.getElementById('rec-save-btn');
     const editId = document.getElementById('rec-edit-id').value.trim();
+    const postType = document.getElementById('rec-post-type').value;
 
     const payload = {
+      postType,
       title: document.getElementById('rec-title').value.trim(),
       description: document.getElementById('rec-description').value.trim(),
-      audioBlobName: document.getElementById('rec-audio-blob').value.trim(),
-      coverBlobName: document.getElementById('rec-cover-blob').value.trim(),
-      duration: Number(document.getElementById('rec-duration').value || 0),
       status: document.getElementById('rec-status').value,
     };
 
+    if (postType === 'picture') {
+      payload.pictureBlobName = document.getElementById('rec-picture-blob').value.trim();
+    } else {
+      payload.audioBlobName = document.getElementById('rec-audio-blob').value.trim();
+      payload.coverBlobName = document.getElementById('rec-cover-blob').value.trim();
+      payload.duration = Number(document.getElementById('rec-duration').value || 0);
+    }
+
     feedback.className = 'form-feedback';
-    if (!payload.title || !payload.audioBlobName) {
-      feedback.textContent = 'Title and audio blob filename are required.';
+    if (!payload.title) {
+      feedback.textContent = 'Title is required.';
+      feedback.classList.add('form-feedback-error');
+      return;
+    }
+    if (postType === 'picture' && !payload.pictureBlobName) {
+      feedback.textContent = 'Picture blob filename is required for a Picture Post.';
+      feedback.classList.add('form-feedback-error');
+      return;
+    }
+    if (postType === 'audio' && !payload.audioBlobName) {
+      feedback.textContent = 'Audio blob filename is required for an Audio Post.';
       feedback.classList.add('form-feedback-error');
       return;
     }
@@ -415,9 +467,7 @@
   async function handleLogout() {
     try {
       await api.adminLogout();
-    } catch (_) {
-      // Proceed to clear UI state
-    }
+    } catch (_) {}
     state.username = null;
     state.recordings = [];
     state.comments = [];
@@ -445,6 +495,7 @@
     document.getElementById('admin-login-form').addEventListener('submit', handleLogin);
     document.getElementById('admin-logout-btn').addEventListener('click', handleLogout);
     document.getElementById('recording-form').addEventListener('submit', handleSaveRecording);
+    document.getElementById('rec-post-type').addEventListener('change', syncPostTypeFields);
     document.getElementById('editor-reset-btn').addEventListener('click', resetRecordingForm);
     document.getElementById('new-recording-btn').addEventListener('click', () => {
       resetRecordingForm();
@@ -464,6 +515,9 @@
     document.getElementById('upload-audio-btn').addEventListener('click', () => {
       handleDirectUpload('audio', 'upload-audio-input', 'upload-audio-status', 'rec-audio-blob');
     });
+    document.getElementById('upload-picture-btn').addEventListener('click', () => {
+      handleDirectUpload('picture', 'upload-picture-input', 'upload-picture-status', 'rec-picture-blob');
+    });
     document.getElementById('upload-cover-btn').addEventListener('click', () => {
       handleDirectUpload('cover', 'upload-cover-input', 'upload-cover-status', 'rec-cover-blob');
     });
@@ -471,6 +525,7 @@
       handleDirectUpload('subtitle', 'upload-subtitle-input', 'upload-subtitle-status', null);
     });
 
+    syncPostTypeFields();
     initAdmin();
   });
 })(window);

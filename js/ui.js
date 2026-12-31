@@ -51,6 +51,7 @@
       recordings.length === 1 ? '1 post' : `${recordings.length} posts`;
 
     recordings.forEach((rec, index) => {
+      const isPicture = rec.postType === 'picture';
       const li = document.createElement('li');
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -59,10 +60,11 @@
       const coverWrap = document.createElement('div');
       coverWrap.className = 'post-card-cover';
 
-      if (rec.coverUrl) {
+      const thumbUrl = isPicture ? rec.pictureUrl || rec.coverUrl : rec.coverUrl;
+      if (thumbUrl) {
         const img = document.createElement('img');
-        img.src = rec.coverUrl;
-        img.alt = `${rec.title || 'Audio post'} cover`;
+        img.src = thumbUrl;
+        img.alt = `${rec.title || 'Post'} preview`;
         img.loading = 'lazy';
         img.onerror = () => {
           coverWrap.textContent = '';
@@ -86,13 +88,17 @@
       meta.className = 'post-card-meta';
 
       const dateSpan = document.createElement('span');
-      dateSpan.textContent = formatDate(rec.createdAt) || 'Audio Post';
+      dateSpan.textContent = formatDate(rec.createdAt) || (isPicture ? 'Picture' : 'Audio');
 
       const rightMeta = document.createElement('span');
-      const metaParts = [];
-      if (rec.duration > 0) metaParts.push(formatTime(rec.duration));
-      if (rec.subtitleAvailable) metaParts.push('Subtitles');
-      rightMeta.textContent = metaParts.join(' · ');
+      if (isPicture) {
+        rightMeta.textContent = 'Picture';
+      } else {
+        const metaParts = ['Audio'];
+        if (rec.duration > 0) metaParts.push(formatTime(rec.duration));
+        if (rec.subtitleAvailable) metaParts.push('Subtitles');
+        rightMeta.textContent = metaParts.join(' · ');
+      }
 
       meta.appendChild(dateSpan);
       meta.appendChild(rightMeta);
@@ -113,7 +119,7 @@
 
       const cta = document.createElement('span');
       cta.className = 'post-card-cta';
-      cta.textContent = 'Listen now';
+      cta.textContent = isPicture ? 'View post' : 'Listen now';
       body.appendChild(cta);
 
       btn.appendChild(coverWrap);
@@ -126,23 +132,49 @@
   }
 
   function renderRecordingHeader(recording, index, total) {
+    const isPicture = recording.postType === 'picture';
+    const audioStage = document.getElementById('audio-post-stage');
+    const pictureStage = document.getElementById('picture-post-stage');
+    const shortcutsHint = document.getElementById('shortcuts-hint');
+    const posLabel = document.getElementById('player-position-label');
+
+    if (posLabel && total > 0) {
+      posLabel.textContent = `Post ${index + 1} of ${total}`;
+    }
+
+    audioStage.classList.toggle('hidden', isPicture);
+    pictureStage.classList.toggle('hidden', !isPicture);
+    if (shortcutsHint) {
+      shortcutsHint.classList.toggle('hidden', isPicture);
+    }
+
+    const formatted = formatDate(recording.createdAt);
+
+    if (isPicture) {
+      const img = document.getElementById('picture-post-image');
+      const titleEl = document.getElementById('picture-post-title');
+      const descEl = document.getElementById('picture-post-description');
+      const dateEl = document.getElementById('picture-post-date');
+
+      img.src = recording.pictureUrl || recording.coverUrl || '';
+      img.alt = recording.title || 'Picture post';
+      titleEl.textContent = recording.title || 'Untitled Picture';
+      descEl.textContent = recording.description || '';
+      descEl.classList.toggle('hidden', !recording.description);
+      dateEl.textContent = formatted ? `Published ${formatted}` : 'Published';
+      return;
+    }
+
     const titleEl = document.getElementById('recording-title');
     const descEl = document.getElementById('recording-description');
     const dateEl = document.getElementById('recording-date');
     const coverImg = document.getElementById('cover-image');
     const coverPlaceholder = document.getElementById('cover-placeholder');
-    const posLabel = document.getElementById('player-position-label');
 
     titleEl.textContent = recording.title || 'Untitled Post';
     descEl.textContent = recording.description || '';
     descEl.classList.toggle('hidden', !recording.description);
-
-    const formatted = formatDate(recording.createdAt);
     dateEl.textContent = formatted ? `Published ${formatted}` : 'Published';
-
-    if (posLabel && total > 0) {
-      posLabel.textContent = `Post ${index + 1} of ${total}`;
-    }
 
     if (recording.coverUrl) {
       coverImg.src = recording.coverUrl;
@@ -160,9 +192,6 @@
     }
   }
 
-  /**
-   * Renders comments strictly using textContent to prevent XSS.
-   */
   function renderComments(comments) {
     const listEl = document.getElementById('comments-list');
     const emptyEl = document.getElementById('comments-empty');

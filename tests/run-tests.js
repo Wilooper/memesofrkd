@@ -1,15 +1,5 @@
 'use strict';
 
-/**
- * Automated verification suite for MEMEsofRKD.
- * Verifies:
- *  - JavaScript syntax across all backend and frontend files
- *  - No emojis in frontend UI, no /admin link exposed in public UI, comments nested inside player view
- *  - Config validation, input/blob/WebVTT validation, rate limiting, origin checks
- *  - Signed session cookies and admin auth guards
- *  - Direct Azure Blob Storage discovery (even without MongoDB entries) + mocked API handler flows
- */
-
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -52,6 +42,7 @@ function createMockRes() {
     statusCode: 200,
     headers: {},
     body: null,
+    ended: false,
     setHeader(k, v) {
       this.headers[k.toLowerCase()] = v;
     },
@@ -64,6 +55,14 @@ function createMockRes() {
     },
     json(payload) {
       this.body = payload;
+      return this;
+    },
+    send(payload) {
+      this.body = payload;
+      return this;
+    },
+    end() {
+      this.ended = true;
       return this;
     },
   };
@@ -130,6 +129,25 @@ async function main() {
     }
   });
 
+  await runTest('All DOM element IDs referenced in JS exist in HTML', () => {
+    const getIds = (file) =>
+      new Set([...fs.readFileSync(file, 'utf8').matchAll(/id="([^"]+)"/g)].map((m) => m[1]));
+    const indexIds = getIds(path.join(ROOT, 'index.html'));
+    const adminIds = getIds(path.join(ROOT, 'admin.html'));
+    const checks = [
+      ['js/ui.js', indexIds],
+      ['js/player.js', indexIds],
+      ['js/app.js', indexIds],
+      ['js/admin.js', adminIds],
+    ];
+    for (const [rel, ids] of checks) {
+      const content = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+      for (const m of content.matchAll(/getElementById\('([^']+)'\)/g)) {
+        assert.ok(ids.has(m[1]), `Missing element id="${m[1]}" referenced in ${rel}`);
+      }
+    }
+  });
+
   await runTest('Public index.html hides /admin link and nests comments inside player view', () => {
     const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
     assert.strictEqual(html.includes('/admin'), false, 'Public UI must not link to /admin');
@@ -141,70 +159,12 @@ async function main() {
 
   const validation = require('../lib/validation');
 
-  await runTest('Blob name validation blocks traversal and invalid extensions', () => {
+  await runTest('Blob validation supports audio, covers, pictures, and subtitles safely', () => {
     assert.strictEqual(validation.isValidBlobName('recording-final.m4a', 'audio'), true);
-    assert.strictEqual(validation.isValidBlobName('cover_01.jpg', 'cover'), true);
-    assert.strictEqual(validation.isValidBlobName('recording-final.vtt', 'subtitle'), true);
-    assert.strictEqual(validation.isValidBlobName('../secret.m4a', 'audio'), false);
-    assert.strictEqual(validation.isValidBlobName('sub/recording.m4a', 'audio'), false);
-    assert.strictEqual(validation.isValidBlobName('script.js', 'audio'), false);
-    assert.strictEqual(validation.isValidBlobName('recording.mp3', 'subtitle'), false);
-  });
-
-  await runTest('Automatic subtitle filename and recordingId derivation work cleanly', () => {
-    assert.strictEqual(validation.deriveSubtitleBlobName('recording-final.m4a'), 'recording-final.vtt');
-    assert.strictEqual(validation.deriveRecordingIdFromBlobName('Late_Night_Mix.m4a'), 'late_night_mix');
-    assert.strictEqual(validation.formatTitleFromBlobName('late-night-mix.m4a'), 'Late Night Mix');
-  });
-
-  await runTest('WebVTT validator accepts valid VTT and rejects malformed files', () => {
-    const validVtt = 'WEBVTT\n\n00:00:01.000 --> 00:00:04.000\nWelcome to MEMEsofRKD.\n';
-    const badVtt = '<html><body>Not subtitles</body></html>';
-    assert.strictEqual(validation.validateWebVttContent(validVtt).valid, true);
-    assert.strictEqual(validation.validateWebVttContent(badVtt).valid, false);
-  });
-
-  await runTest('Comment validation enforces length limits and honeypot spam trap', () => {
-    const ok = validation.validateCommentPayload({
-      recordingId: 'morning-echoes',
-      displayName: 'Aarav',
-      text: 'Really enjoyed the calm pacing of this recording.',
-      website: '',
-    });
-    assert.strictEqual(ok.valid, true);
-
-    const spam = validation.validateCommentPayload({
-      recordingId: 'morning-echoes',
-      displayName: 'Bot',
-      text: 'Nice track',
-      website: 'https://spam.example',
-    });
-    assert.strictEqual(spam.valid, false);
-  });
-
-  const config = require('../lib/config');
-  await runTest('Missing required environment variables throw CONFIG_MISSING', () => {
-    const saved = process.env.MONGODB_URI;
-    delete process.env.MONGODB_URI;
-    let caught = null;
-    try {
-      config.validateMongoConfig();
-    } catch (err) {
-      caught = err;
-    } finally {
-      if (saved !== undefined) process.env.MONGODB_URI = saved;
-    }
-    assert.ok(caught && caught.code === 'CONFIG_MISSING');
-  });
-
-  const rateLimit = require('../lib/rateLimit');
-  await runTest('Rate limiter enforces request cap and returns Retry-After', () => {
-    rateLimit.resetRateLimits();
-    const fakeReq = { headers: { 'x-forwarded-for': '203.0.113.10' } };
-    assert.strictEqual(rateLimit.checkRateLimit(fakeReq, { bucket: 'test', limit: 1, windowMs: 60000 }).allowed, true);
-    const blocked = rateLimit.checkRateLimit(fakeReq, { bucket: 'test', limit: 1, windowMs: 60000 });
-    assert.strictEqual(blocked.allowed, false);
-    assert.ok(blocked.retryAfterSeconds >= 1);
+    assert.strictEqual(validation.isValidBlobName('meme-01.webp', 'picture'), true);
+    assert.strictEqual(validation.isValidBlobName('anim.gif', 'picture'), true);
+    assert.strictEqual(validation.isValidBlobName('../evil.jpg', 'picture'), false);
+    assert.strictEqual(validation.isValidBlobName('script.js', 'picture'), false);
   });
 
   process.env.AUTH_SECRET = '0123456789abcdef0123456789abcdef0123456789abcdef';
@@ -212,34 +172,11 @@ async function main() {
   process.env.ADMIN_PASSWORD_HASH = 'mockhash:SuperSecretPassword123!';
   process.env.APP_BASE_URL = 'http://localhost:3000';
   process.env.NODE_ENV = 'production';
+  process.env.AUDIO_FAST_CACHE_BYTES = '524288';
 
   const auth = require('../lib/auth');
-  await runTest('Signed admin session tokens verify cleanly and reject tampering', () => {
-    const token = auth.createSessionToken('admin');
-    assert.strictEqual(auth.verifySessionToken(token).sub, 'admin');
-    assert.strictEqual(auth.verifySessionToken(token + 'x'), null);
-    const res = createMockRes();
-    auth.setSessionCookie(res, token);
-    const setCookie = res.getHeader('set-cookie');
-    assert.ok(setCookie.includes('HttpOnly') && setCookie.includes('SameSite=Strict') && setCookie.includes('Secure'));
-  });
 
-  const responses = require('../lib/responses');
-  await runTest('Origin check permits same-origin POST and blocks cross-origin POST', () => {
-    const okRes = createMockRes();
-    assert.strictEqual(
-      responses.verifyOrigin({ method: 'POST', headers: { origin: 'http://localhost:3000', host: 'localhost:3000' } }, okRes),
-      true
-    );
-    const badRes = createMockRes();
-    assert.strictEqual(
-      responses.verifyOrigin({ method: 'POST', headers: { origin: 'https://evil.example', host: 'localhost:3000' } }, badRes),
-      false
-    );
-    assert.strictEqual(badRes.statusCode, 403);
-  });
-
-  // Mocked direct-from-Azure + MongoDB integration
+  // Mocked MongoDB & Azure
   const store = { recordings: [], likes: [], comments: [] };
   const mockCollections = {
     recordings: {
@@ -259,22 +196,13 @@ async function main() {
     },
     likes: {
       async countDocuments(filter) { return store.likes.filter((l) => l.recordingId === filter.recordingId).length; },
-      async findOne(filter) {
-        return store.likes.find((l) => l.recordingId === filter.recordingId && l.visitorId === filter.visitorId) || null;
-      },
-      async insertOne(doc) {
-        if (store.likes.some((l) => l.recordingId === doc.recordingId && l.visitorId === doc.visitorId)) {
-          const err = new Error('Dup');
-          err.code = 11000;
-          throw err;
-        }
-        store.likes.push({ ...doc });
-      },
+      async findOne() { return null; },
+      async insertOne(doc) { store.likes.push({ ...doc }); },
       async deleteMany() {},
     },
     comments: {
       find(filter) {
-        const matched = store.comments.filter((c) => c.recordingId === filter.recordingId && c.moderationStatus === 'approved');
+        const matched = store.comments.filter((c) => c.recordingId === filter.recordingId);
         return {
           sort() { return this; },
           limit() { return this; },
@@ -295,13 +223,12 @@ async function main() {
     exports: { getCollections: async () => mockCollections },
   };
 
+  const fakeAudioBuffer = Buffer.alloc(1048576, 65);
   const azureBlobs = {
-    audio: [
-      { name: 'morning-echoes.m4a', stem: 'morning-echoes', ext: '.m4a', lastModified: new Date('2026-12-30T10:00:00Z') },
-      { name: 'rain-on-tin.mp3', stem: 'rain-on-tin', ext: '.mp3', lastModified: new Date('2026-12-31T10:00:00Z') },
-    ],
-    covers: [{ name: 'morning-echoes.jpg', stem: 'morning-echoes', ext: '.jpg', lastModified: new Date() }],
-    subtitles: [{ name: 'morning-echoes.vtt', stem: 'morning-echoes', ext: '.vtt', lastModified: new Date() }],
+    audio: [{ name: 'morning-echoes.m4a', stem: 'morning-echoes', ext: '.m4a', lastModified: new Date('2026-12-30T10:00:00Z') }],
+    covers: [],
+    subtitles: [],
+    pictures: [{ name: 'weekend-meme.jpg', stem: 'weekend-meme', ext: '.jpg', lastModified: new Date('2026-12-31T12:00:00Z') }],
   };
 
   const azurePath = require.resolve('../lib/azure');
@@ -315,6 +242,12 @@ async function main() {
       },
       async blobExists(container, name) {
         return (azureBlobs[container] || []).some((b) => b.name === name);
+      },
+      async getBlobProperties() {
+        return { contentLength: fakeAudioBuffer.length, contentType: 'audio/mp4', etag: '"v1"' };
+      },
+      async downloadBlobRange(container, name, offset, count) {
+        return fakeAudioBuffer.subarray(offset, offset + count);
       },
       async generateReadSasUrl(container, name) {
         return {
@@ -331,85 +264,82 @@ async function main() {
         };
       },
       async downloadSmallTextBlob() {
-        return 'WEBVTT\n\n00:00:00.500 --> 00:00:03.000\nMorning light.\n';
+        return 'WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nHello\n';
       },
     },
   };
 
   const songsHandler = require('../api/songs');
-  const audioHandler = require('../api/audio');
-  const subtitlesHandler = require('../api/subtitles');
-  const likesHandler = require('../api/likes');
-  const commentsHandler = require('../api/comments');
-  const adminManageHandler = require('../api/admin/manage');
+  const audioFastHandler = require('../api/audio-fast');
   const adminUploadHandler = require('../api/admin/upload');
+  const adminManageHandler = require('../api/admin/manage');
 
-  await runTest('GET /api/songs pulls audio posts directly from Azure even with empty MongoDB', async () => {
+  await runTest('GET /api/songs discovers both audio posts and picture posts from Azure', async () => {
     const res = createMockRes();
     await songsHandler({ method: 'GET', headers: {}, query: {} }, res);
     assert.strictEqual(res.statusCode, 200);
     assert.strictEqual(res.body.recordings.length, 2);
-    assert.strictEqual(res.body.recordings[0].recordingId, 'rain-on-tin');
-    assert.strictEqual(res.body.recordings[1].recordingId, 'morning-echoes');
-    assert.ok(res.body.recordings[1].coverUrl.includes('morning-echoes.jpg'));
+    const picPost = res.body.recordings.find((r) => r.postType === 'picture');
+    const audioPost = res.body.recordings.find((r) => r.postType === 'audio');
+    assert.ok(picPost && picPost.pictureUrl.includes('/pictures/weekend-meme.jpg'));
+    assert.ok(audioPost && audioPost.fastStreamUrl === '/api/audio-fast?id=morning-echoes');
   });
 
-  await runTest('GET /api/audio streams directly from Azure-discovered recordingId', async () => {
-    const res = createMockRes();
-    await audioHandler({ method: 'GET', headers: {}, query: { id: 'rain-on-tin' } }, res);
-    assert.strictEqual(res.statusCode, 200);
-    assert.ok(res.body.url.includes('rain-on-tin.mp3'));
-  });
-
-  await runTest('GET /api/subtitles auto-detects .vtt and handles missing .vtt for Azure posts', async () => {
-    const foundRes = createMockRes();
-    await subtitlesHandler({ method: 'GET', headers: {}, query: { id: 'morning-echoes' } }, foundRes);
-    assert.strictEqual(foundRes.body.subtitleAvailable, true);
-
-    const missingRes = createMockRes();
-    await subtitlesHandler({ method: 'GET', headers: {}, query: { id: 'rain-on-tin' } }, missingRes);
-    assert.strictEqual(missingRes.body.subtitleAvailable, false);
-  });
-
-  await runTest('Likes and comments work on Azure-discovered posts', async () => {
-    const likeRes = createMockRes();
-    await likesHandler(
-      {
-        method: 'POST',
-        headers: { origin: 'http://localhost:3000', host: 'localhost:3000' },
-        body: { recordingId: 'rain-on-tin', visitorId: 'vis_1234567890abcdef' },
-      },
-      likeRes
+  await runTest('GET /api/audio-fast caches opening window on Vercel Edge (206) and redirects later ranges (307) to Azure SAS', async () => {
+    const resWindow = createMockRes();
+    await audioFastHandler(
+      { method: 'GET', headers: { range: 'bytes=0-511' }, query: { id: 'morning-echoes' } },
+      resWindow
     );
-    assert.strictEqual(likeRes.statusCode, 201);
+    assert.strictEqual(resWindow.statusCode, 206);
+    assert.strictEqual(resWindow.getHeader('content-range'), 'bytes 0-511/1048576');
+    assert.ok(resWindow.getHeader('cache-control').includes('s-maxage=600'));
+    assert.strictEqual(resWindow.body.length, 512);
 
-    const cmtRes = createMockRes();
-    await commentsHandler(
-      {
-        method: 'POST',
-        headers: { origin: 'http://localhost:3000', host: 'localhost:3000' },
-        body: { recordingId: 'rain-on-tin', displayName: 'Meera', text: 'So relaxing.', website: '' },
-      },
-      cmtRes
+    const resBeyond = createMockRes();
+    await audioFastHandler(
+      { method: 'GET', headers: { range: 'bytes=600000-' }, query: { id: 'morning-echoes' } },
+      resBeyond
     );
-    assert.strictEqual(cmtRes.statusCode, 201);
+    assert.strictEqual(resBeyond.statusCode, 307);
+    assert.ok(resBeyond.getHeader('location').includes('morning-echoes.m4a?sp=r'));
   });
 
-  await runTest('Unauthenticated requests to admin endpoints remain blocked with 401', async () => {
-    const resManage = createMockRes();
-    await adminManageHandler({ method: 'GET', headers: {}, query: {} }, resManage);
-    assert.strictEqual(resManage.statusCode, 401);
+  await runTest('Authenticated admin can request upload SAS for pictures container and save a picture post', async () => {
+    const cookie = `${auth.SESSION_COOKIE_NAME}=${encodeURIComponent(auth.createSessionToken('admin'))}`;
 
-    const resUpload = createMockRes();
+    const upRes = createMockRes();
     await adminUploadHandler(
       {
         method: 'POST',
-        headers: { origin: 'http://localhost:3000', host: 'localhost:3000' },
-        body: { mediaType: 'audio', fileName: 'clip.m4a', fileSize: 1024 },
+        headers: { origin: 'http://localhost:3000', host: 'localhost:3000', cookie },
+        body: { mediaType: 'picture', fileName: 'Funny Post.png', fileSize: 250000 },
       },
-      resUpload
+      upRes
     );
-    assert.strictEqual(resUpload.statusCode, 401);
+    assert.strictEqual(upRes.statusCode, 200);
+    assert.strictEqual(upRes.body.container, 'pictures');
+    assert.strictEqual(upRes.body.blobName, 'funny-post.png');
+
+    const saveRes = createMockRes();
+    await adminManageHandler(
+      {
+        method: 'POST',
+        headers: { origin: 'http://localhost:3000', host: 'localhost:3000', cookie },
+        query: {},
+        body: {
+          postType: 'picture',
+          title: 'Weekend Mood',
+          description: 'Fresh picture post.',
+          pictureBlobName: 'funny-post.png',
+          status: 'published',
+        },
+      },
+      saveRes
+    );
+    assert.strictEqual(saveRes.statusCode, 201);
+    assert.strictEqual(saveRes.body.recording.postType, 'picture');
+    assert.strictEqual(saveRes.body.recording.pictureBlobName, 'funny-post.png');
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);

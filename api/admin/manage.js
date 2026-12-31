@@ -20,6 +20,9 @@ const {
 } = require('../../lib/responses');
 
 async function inspectSubtitleStatus(audioBlobName) {
+  if (!audioBlobName) {
+    return { subtitleFilename: null, subtitleAvailable: false };
+  }
   const subtitleFilename = deriveSubtitleBlobName(audioBlobName);
   if (!subtitleFilename) {
     return { subtitleFilename: null, subtitleAvailable: false };
@@ -65,11 +68,11 @@ module.exports = async function handler(req, res) {
         .project({ _id: 0 })
         .toArray();
 
-      // Refresh subtitle availability when requested explicitly (?refreshSubtitles=1)
       const shouldRefresh = req.query.refreshSubtitles === '1' || req.query.refreshSubtitles === 'true';
       if (shouldRefresh) {
         await Promise.all(
           docs.map(async (doc) => {
+            if (doc.postType === 'picture' || !doc.audioBlobName) return;
             const sub = await inspectSubtitleStatus(doc.audioBlobName);
             doc.subtitleFilename = sub.subtitleFilename;
             doc.subtitleAvailable = sub.subtitleAvailable;
@@ -104,18 +107,23 @@ module.exports = async function handler(req, res) {
           : generateRecordingSlugId(validation.value.title);
 
       if (!isValidRecordingId(recordingId)) {
-        return sendError(res, 400, 'INVALID_ID', 'Recording ID contains unsupported characters.');
+        return sendError(res, 400, 'INVALID_ID', 'Post ID contains unsupported characters.');
       }
 
-      const sub = await inspectSubtitleStatus(validation.value.audioBlobName);
+      const isPicture = validation.value.postType === 'picture';
+      const sub = isPicture
+        ? { subtitleFilename: null, subtitleAvailable: false }
+        : await inspectSubtitleStatus(validation.value.audioBlobName);
 
       const newDoc = {
         recordingId,
+        postType: validation.value.postType || 'audio',
         title: validation.value.title,
         description: validation.value.description,
-        audioBlobName: validation.value.audioBlobName,
-        coverBlobName: validation.value.coverBlobName,
-        duration: validation.value.duration,
+        audioBlobName: validation.value.audioBlobName || null,
+        coverBlobName: validation.value.coverBlobName || null,
+        pictureBlobName: validation.value.pictureBlobName || null,
+        duration: validation.value.duration || 0,
         status: validation.value.status,
         subtitleFilename: sub.subtitleFilename,
         subtitleAvailable: sub.subtitleAvailable,
@@ -128,7 +136,7 @@ module.exports = async function handler(req, res) {
         await recordings.insertOne(newDoc);
       } catch (err) {
         if (err && err.code === 11000) {
-          return sendError(res, 409, 'DUPLICATE_ID', 'A recording with this ID already exists.');
+          return sendError(res, 409, 'DUPLICATE_ID', 'A post with this ID already exists.');
         }
         throw err;
       }
@@ -140,7 +148,6 @@ module.exports = async function handler(req, res) {
     if (req.method === 'PUT' || req.method === 'PATCH') {
       const body = await readJsonBody(req);
 
-      // Moderate a comment when resource=comments
       if (resource === 'comments' || body.commentId) {
         const commentId = typeof body.commentId === 'string' ? body.commentId.trim() : '';
         const moderationStatus =
@@ -199,7 +206,7 @@ module.exports = async function handler(req, res) {
       );
 
       if (!updated) {
-        return sendError(res, 404, 'NOT_FOUND', 'Recording not found.');
+        return sendError(res, 404, 'NOT_FOUND', 'Post not found.');
       }
 
       return sendJson(res, 200, { ok: true, recording: updated }, 'no-store');
@@ -220,15 +227,14 @@ module.exports = async function handler(req, res) {
       }
 
       if (!isValidRecordingId(id)) {
-        return sendError(res, 400, 'INVALID_ID', 'A valid recording id query parameter is required.');
+        return sendError(res, 400, 'INVALID_ID', 'A valid post id query parameter is required.');
       }
 
       const del = await recordings.deleteOne({ recordingId: id });
       if (del.deletedCount === 0) {
-        return sendError(res, 404, 'NOT_FOUND', 'Recording not found.');
+        return sendError(res, 404, 'NOT_FOUND', 'Post not found.');
       }
 
-      // Clean up associated likes and comments metadata
       await Promise.all([
         likes.deleteMany({ recordingId: id }),
         comments.deleteMany({ recordingId: id }),

@@ -18,11 +18,12 @@ module.exports = async function handler(req, res) {
   try {
     const config = getConfig();
 
-    // 1. Pull media directly from Azure Blob Storage containers
-    const [audioBlobs, coverBlobs, subtitleBlobs] = await Promise.all([
+    // 1. Pull audio, cover, subtitle, and picture blobs directly from Azure Blob Storage
+    const [audioBlobs, coverBlobs, subtitleBlobs, pictureBlobs] = await Promise.all([
       listContainerBlobs('audio'),
       listContainerBlobs('covers').catch(() => []),
       listContainerBlobs('subtitles').catch(() => []),
+      listContainerBlobs('pictures').catch(() => []),
     ]);
 
     const coverByStem = new Map();
@@ -47,36 +48,39 @@ module.exports = async function handler(req, res) {
     }
 
     const mongoByAudioBlob = new Map();
+    const mongoByPictureBlob = new Map();
     for (const doc of mongoDocs) {
-      if (doc.audioBlobName) {
+      if (doc.postType === 'picture' && doc.pictureBlobName) {
+        mongoByPictureBlob.set(doc.pictureBlobName.toLowerCase(), doc);
+      } else if (doc.audioBlobName) {
         mongoByAudioBlob.set(doc.audioBlobName.toLowerCase(), doc);
       }
     }
 
-    // 3. Build unified post list from Azure audio blobs + MongoDB metadata
     const mergedPosts = [];
     const seenAudio = new Set();
+    const seenPicture = new Set();
 
+    // 3a. Audio posts from Azure + MongoDB metadata
     for (const blob of audioBlobs) {
       const key = blob.name.toLowerCase();
       seenAudio.add(key);
       const meta = mongoByAudioBlob.get(key);
+      if (meta && meta.status === 'draft') continue;
 
-      // Respect explicit admin draft status when metadata exists
-      if (meta && meta.status === 'draft') {
-        continue;
-      }
-
+      const recordingId = (meta && meta.recordingId) || deriveRecordingIdFromBlobName(blob.name);
       const expectedSub = deriveSubtitleBlobName(blob.name);
       const hasSubtitle = expectedSub ? subtitleNames.has(expectedSub.toLowerCase()) : false;
       const coverBlobName =
         (meta && meta.coverBlobName) || coverByStem.get(blob.stem.toLowerCase()) || null;
 
       mergedPosts.push({
-        recordingId: (meta && meta.recordingId) || deriveRecordingIdFromBlobName(blob.name),
+        recordingId,
+        postType: 'audio',
         title: (meta && meta.title) || formatTitleFromBlobName(blob.name),
         description: (meta && meta.description) || '',
         coverBlobName,
+        pictureBlobName: null,
         duration: (meta && meta.duration) || 0,
         createdAt: (meta && meta.createdAt) || blob.lastModified,
         updatedAt: (meta && meta.updatedAt) || blob.lastModified,
@@ -85,26 +89,73 @@ module.exports = async function handler(req, res) {
       });
     }
 
-    // Also include any published MongoDB records whose audio blob wasn't returned in the first list
-    for (const doc of mongoDocs) {
-      if (doc.status !== 'published' || !doc.audioBlobName) continue;
-      const key = doc.audioBlobName.toLowerCase();
-      if (seenAudio.has(key)) continue;
+    // 3b. Picture posts from Azure 'pictures' container + MongoDB metadata
+    for (const blob of pictureBlobs) {
+      const key = blob.name.toLowerCase();
+      seenPicture.add(key);
+      const meta = mongoByPictureBlob.get(key);
+      if (meta && meta.status === 'draft') continue;
 
-      const expectedSub = deriveSubtitleBlobName(doc.audioBlobName);
-      const hasSubtitle = expectedSub ? subtitleNames.has(expectedSub.toLowerCase()) : Boolean(doc.subtitleAvailable);
+      const recordingId =
+        (meta && meta.recordingId) || deriveRecordingIdFromBlobName(blob.name, 'pic');
 
       mergedPosts.push({
-        recordingId: doc.recordingId,
-        title: doc.title,
-        description: doc.description || '',
-        coverBlobName: doc.coverBlobName || null,
-        duration: doc.duration || 0,
-        createdAt: doc.createdAt,
-        updatedAt: doc.updatedAt,
-        subtitleAvailable: hasSubtitle,
-        subtitleFilename: expectedSub,
+        recordingId,
+        postType: 'picture',
+        title: (meta && meta.title) || formatTitleFromBlobName(blob.name),
+        description: (meta && meta.description) || '',
+        coverBlobName: null,
+        pictureBlobName: blob.name,
+        duration: 0,
+        createdAt: (meta && meta.createdAt) || blob.lastModified,
+        updatedAt: (meta && meta.updatedAt) || blob.lastModified,
+        subtitleAvailable: false,
+        subtitleFilename: null,
       });
+    }
+
+    // 3c. Any published MongoDB posts not already matched above
+    for (const doc of mongoDocs) {
+      if (doc.status !== 'published') continue;
+
+      if (doc.postType === 'picture' && doc.pictureBlobName) {
+        const key = doc.pictureBlobName.toLowerCase();
+        if (seenPicture.has(key)) continue;
+        mergedPosts.push({
+          recordingId: doc.recordingId,
+          postType: 'picture',
+          title: doc.title,
+          description: doc.description || '',
+          coverBlobName: null,
+          pictureBlobName: doc.pictureBlobName,
+          duration: 0,
+          createdAt: doc.createdAt,
+          updatedAt: doc.updatedAt,
+          subtitleAvailable: false,
+          subtitleFilename: null,
+        });
+      } else if (doc.audioBlobName) {
+        const key = doc.audioBlobName.toLowerCase();
+        if (seenAudio.has(key)) continue;
+        const expectedSub = deriveSubtitleBlobName(doc.audioBlobName);
+        const hasSubtitle = expectedSub
+          ? subtitleNames.has(expectedSub.toLowerCase())
+          : Boolean(doc.subtitleAvailable);
+
+        mergedPosts.push({
+          recordingId: doc.recordingId,
+          postType: 'audio',
+          title: doc.title,
+          description: doc.description || '',
+          coverBlobName: doc.coverBlobName || null,
+          pictureBlobName: null,
+          duration: doc.duration || 0,
+          createdAt: doc.createdAt,
+          updatedAt: doc.updatedAt,
+          subtitleAvailable: hasSubtitle,
+          subtitleFilename: expectedSub,
+        });
+      }
     }
 
     mergedPosts.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
@@ -112,7 +163,20 @@ module.exports = async function handler(req, res) {
     const enriched = await Promise.all(
       mergedPosts.map(async (post) => {
         let coverUrl = null;
-        if (post.coverBlobName && isValidBlobName(post.coverBlobName, 'cover')) {
+        let pictureUrl = null;
+
+        if (post.postType === 'picture' && post.pictureBlobName && isValidBlobName(post.pictureBlobName, 'picture')) {
+          try {
+            const sas = await generateReadSasUrl('pictures', post.pictureBlobName, {
+              contentType: getContentTypeForBlob(post.pictureBlobName, 'picture'),
+              skipExistsCheck: true,
+            });
+            pictureUrl = sas.url;
+            coverUrl = sas.url;
+          } catch (_) {
+            pictureUrl = null;
+          }
+        } else if (post.coverBlobName && isValidBlobName(post.coverBlobName, 'cover')) {
           try {
             const sas = await generateReadSasUrl('covers', post.coverBlobName, {
               contentType: getContentTypeForBlob(post.coverBlobName, 'cover'),
@@ -126,9 +190,15 @@ module.exports = async function handler(req, res) {
 
         return {
           recordingId: post.recordingId,
+          postType: post.postType,
           title: post.title,
           description: post.description,
           coverUrl,
+          pictureUrl,
+          fastStreamUrl:
+            post.postType === 'audio'
+              ? `/api/audio-fast?id=${encodeURIComponent(post.recordingId)}`
+              : null,
           duration: post.duration,
           createdAt: post.createdAt,
           updatedAt: post.updatedAt,

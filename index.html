@@ -3,12 +3,12 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="MEMEsofRKD — Dedicated audio listening experience.">
-  <title>MEMEsofRKD — Audio Posts</title>
+  <meta name="description" content="MEMEsofRKD — Dedicated audio and visual posts.">
+  <title>MEMEsofRKD — Posts</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/css/style.css">
+  <link rel="stylesheet" href="/css/style.css?v=3">
 </head>
 <body>
   <div class="page-shell">
@@ -41,12 +41,12 @@
 
       <!-- Empty State -->
       <section id="app-empty" class="state-card hidden" aria-live="polite">
-        <p class="state-title">No audio posts yet</p>
-        <p class="state-text">Audio posts on MEMEsofRKD will appear here as soon as they are available.</p>
+        <p class="state-title">No posts yet</p>
+        <p class="state-text">Audio and picture posts on MEMEsofRKD will appear here as soon as they are available.</p>
       </section>
 
       <!-- Main Menu: Posts Only -->
-      <section id="posts-view" class="posts-view hidden" aria-label="Audio Posts">
+      <section id="posts-view" class="posts-view hidden" aria-label="Posts">
         <div class="posts-header">
           <h1 class="posts-heading">Posts</h1>
           <span id="posts-count" class="section-meta"></span>
@@ -54,8 +54,8 @@
         <ul id="posts-grid" class="posts-grid" role="list"></ul>
       </section>
 
-      <!-- Dedicated Player View (with Comments embedded inside the Player) -->
-      <section id="player-view" class="player-view hidden" aria-label="Audio Player">
+      <!-- Dedicated Post / Player View (with Comments embedded inside) -->
+      <section id="player-view" class="player-view hidden" aria-label="Post Viewer">
         <div class="player-topbar">
           <button type="button" id="back-to-posts-btn" class="back-btn">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -68,7 +68,27 @@
         </div>
 
         <article class="player-stage">
-          <div class="stage-grid">
+          <!-- Picture Post Display (shown only for picture posts) -->
+          <div id="picture-post-stage" class="picture-post-stage hidden">
+            <div class="picture-frame">
+              <img id="picture-post-image" class="picture-post-image" alt="Post picture">
+            </div>
+            <div class="picture-post-meta">
+              <div class="recording-meta-top">
+                <span class="pill pill-peach">Picture</span>
+                <span class="pill pill-blue" id="picture-post-date">Published</span>
+              </div>
+              <h1 class="recording-title" id="picture-post-title">Picture Post</h1>
+              <p class="recording-description" id="picture-post-description"></p>
+              <div class="picture-nav-row">
+                <button type="button" id="pic-prev-btn" class="btn btn-secondary btn-sm">Previous post</button>
+                <button type="button" id="pic-next-btn" class="btn btn-secondary btn-sm">Next post</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Audio Player Stage (shown only for audio posts) -->
+          <div id="audio-post-stage" class="stage-grid">
             <div class="cover-column">
               <div class="cover-frame" id="cover-frame">
                 <img id="cover-image" class="cover-image hidden" alt="Recording cover art" loading="lazy">
@@ -95,7 +115,7 @@
               </div>
 
               <!-- Native HTML5 Audio Element -->
-              <audio id="audio-element" preload="metadata" crossorigin="anonymous"></audio>
+              <audio id="audio-element" preload="auto" crossorigin="anonymous"></audio>
 
               <!-- Live WebVTT Subtitle Display -->
               <div id="subtitle-display" class="subtitle-display hidden" aria-live="polite" aria-atomic="true">
@@ -195,28 +215,28 @@
                   </div>
                 </div>
               </div>
-
-              <!-- Action Row: Like + Keyboard Shortcut Note -->
-              <div class="stage-footer">
-                <div id="like-control-wrapper" class="like-wrapper">
-                  <button type="button" id="like-btn" class="like-btn" aria-pressed="false">
-                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"></path>
-                    </svg>
-                    <span id="like-label">Like</span>
-                    <span id="like-count" class="like-count">0</span>
-                  </button>
-                  <span id="like-feedback" class="micro-feedback" aria-live="polite"></span>
-                </div>
-
-                <p class="shortcuts-hint">
-                  Shortcuts: Space play/pause, Left/Right seek, M mute, C subtitles
-                </p>
-              </div>
             </div>
           </div>
 
-          <!-- Comments Embedded Inside the Player -->
+          <!-- Shared Action Row: Like + Keyboard Shortcut Note -->
+          <div class="stage-footer">
+            <div id="like-control-wrapper" class="like-wrapper">
+              <button type="button" id="like-btn" class="like-btn" aria-pressed="false">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"></path>
+                </svg>
+                <span id="like-label">Like</span>
+                <span id="like-count" class="like-count">0</span>
+              </button>
+              <span id="like-feedback" class="micro-feedback" aria-live="polite"></span>
+            </div>
+
+            <p id="shortcuts-hint" class="shortcuts-hint">
+              Shortcuts: Space play/pause, Left/Right seek, M mute, C subtitles
+            </p>
+          </div>
+
+          <!-- Comments Embedded Inside the Post/Player View -->
           <div id="comments-section" class="player-comments" aria-label="Comments">
             <div class="section-header">
               <h2 class="section-title">Comments</h2>
@@ -278,14 +298,14 @@
     <footer class="site-footer">
       <div class="container footer-inner">
         <span>MEMEsofRKD</span>
-        <span class="footer-note">Minimal Editorial Audio Player</span>
+        <span class="footer-note">Minimal Editorial Audio &amp; Picture Posts</span>
       </div>
     </footer>
   </div>
 
-  <script src="/js/api.js" defer></script>
-  <script src="/js/ui.js" defer></script>
-  <script src="/js/player.js" defer></script>
-  <script src="/js/app.js" defer></script>
+  <script src="/js/api.js?v=3" defer></script>
+  <script src="/js/ui.js?v=3" defer></script>
+  <script src="/js/player.js?v=3" defer></script>
+  <script src="/js/app.js?v=3" defer></script>
 </body>
 </html>

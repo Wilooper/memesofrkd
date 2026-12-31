@@ -12,14 +12,14 @@ const {
 const { allowMethods, sendJson, sendError, handleUnexpectedError } = require('../lib/responses');
 
 async function resolveRecording(id, req) {
-  // 1. Check MongoDB metadata first when available
   try {
     const { recordings } = await getCollections();
     const doc = await recordings.findOne(
       { recordingId: id },
-      { projection: { _id: 0, recordingId: 1, status: 1, audioBlobName: 1, duration: 1 } }
+      { projection: { _id: 0, recordingId: 1, status: 1, audioBlobName: 1, duration: 1, postType: 1 } }
     );
     if (doc) {
+      if (doc.postType === 'picture' || !doc.audioBlobName) return null;
       if (doc.status !== 'published' && !getAdminSession(req)) {
         return null;
       }
@@ -29,7 +29,6 @@ async function resolveRecording(id, req) {
     console.warn('[GET /api/audio] MongoDB lookup unavailable; resolving directly from Azure:', dbErr.message);
   }
 
-  // 2. Fallback: match directly against Azure audio blobs by derived recordingId
   const audioBlobs = await listContainerBlobs('audio');
   const match = audioBlobs.find((b) => deriveRecordingIdFromBlobName(b.name) === id);
   if (!match) return null;
@@ -71,6 +70,11 @@ module.exports = async function handler(req, res) {
       throw err;
     }
 
+    const cacheHeader =
+      recording.status === 'published'
+        ? 'public, s-maxage=300, stale-while-revalidate=60'
+        : 'private, no-store';
+
     sendJson(
       res,
       200,
@@ -78,11 +82,12 @@ module.exports = async function handler(req, res) {
         ok: true,
         recordingId: recording.recordingId,
         url: sas.url,
+        fastStreamUrl: `/api/audio-fast?id=${encodeURIComponent(recording.recordingId)}`,
         expiresAt: sas.expiresAt,
         contentType,
         duration: recording.duration || 0,
       },
-      'private, no-store'
+      cacheHeader
     );
   } catch (err) {
     handleUnexpectedError(res, err, 'GET /api/audio');

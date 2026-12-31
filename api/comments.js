@@ -19,7 +19,7 @@ const {
   handleUnexpectedError,
 } = require('../lib/responses');
 
-async function recordingExistsForEngagement(recordingsCol, recordingId) {
+async function postExistsForEngagement(recordingsCol, recordingId) {
   const inDb = await recordingsCol.findOne(
     { recordingId, status: 'published' },
     { projection: { _id: 1 } }
@@ -27,8 +27,14 @@ async function recordingExistsForEngagement(recordingsCol, recordingId) {
   if (inDb) return true;
 
   try {
-    const audioBlobs = await listContainerBlobs('audio');
-    return audioBlobs.some((b) => deriveRecordingIdFromBlobName(b.name) === recordingId);
+    const [audioBlobs, pictureBlobs] = await Promise.all([
+      listContainerBlobs('audio'),
+      listContainerBlobs('pictures').catch(() => []),
+    ]);
+    if (audioBlobs.some((b) => deriveRecordingIdFromBlobName(b.name) === recordingId)) {
+      return true;
+    }
+    return pictureBlobs.some((b) => deriveRecordingIdFromBlobName(b.name, 'pic') === recordingId);
   } catch (_) {
     return false;
   }
@@ -48,7 +54,7 @@ module.exports = async function handler(req, res) {
     if (req.method === 'GET') {
       const id = typeof req.query.id === 'string' ? req.query.id.trim() : '';
       if (!isValidRecordingId(id)) {
-        return sendError(res, 400, 'INVALID_ID', 'A valid recording id query parameter is required.');
+        return sendError(res, 400, 'INVALID_ID', 'A valid post id query parameter is required.');
       }
 
       const items = await comments
@@ -77,7 +83,6 @@ module.exports = async function handler(req, res) {
       );
     }
 
-    // POST /api/comments
     if (!verifyOrigin(req, res)) return;
 
     const rl = checkRateLimit(req, { bucket: 'comments-post', limit: 6, windowMs: 10 * 60 * 1000 });
@@ -93,9 +98,9 @@ module.exports = async function handler(req, res) {
     }
 
     const { recordingId, displayName, text } = validation.value;
-    const exists = await recordingExistsForEngagement(recordings, recordingId);
+    const exists = await postExistsForEngagement(recordings, recordingId);
     if (!exists) {
-      return sendError(res, 404, 'NOT_FOUND', 'Recording not found.');
+      return sendError(res, 404, 'NOT_FOUND', 'Post not found.');
     }
 
     const commentDoc = {
