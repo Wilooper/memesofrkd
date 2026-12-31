@@ -3,7 +3,12 @@
 const crypto = require('crypto');
 const { getConfig } = require('../lib/config');
 const { getCollections } = require('../lib/mongodb');
-const { isValidRecordingId, validateCommentPayload } = require('../lib/validation');
+const { listContainerBlobs } = require('../lib/azure');
+const {
+  isValidRecordingId,
+  deriveRecordingIdFromBlobName,
+  validateCommentPayload,
+} = require('../lib/validation');
 const { checkRateLimit } = require('../lib/rateLimit');
 const {
   allowMethods,
@@ -13,6 +18,21 @@ const {
   sendError,
   handleUnexpectedError,
 } = require('../lib/responses');
+
+async function recordingExistsForEngagement(recordingsCol, recordingId) {
+  const inDb = await recordingsCol.findOne(
+    { recordingId, status: 'published' },
+    { projection: { _id: 1 } }
+  );
+  if (inDb) return true;
+
+  try {
+    const audioBlobs = await listContainerBlobs('audio');
+    return audioBlobs.some((b) => deriveRecordingIdFromBlobName(b.name) === recordingId);
+  } catch (_) {
+    return false;
+  }
+}
 
 module.exports = async function handler(req, res) {
   if (!allowMethods(req, res, ['GET', 'POST'])) return;
@@ -73,11 +93,8 @@ module.exports = async function handler(req, res) {
     }
 
     const { recordingId, displayName, text } = validation.value;
-    const recording = await recordings.findOne(
-      { recordingId, status: 'published' },
-      { projection: { _id: 1 } }
-    );
-    if (!recording) {
+    const exists = await recordingExistsForEngagement(recordings, recordingId);
+    if (!exists) {
       return sendError(res, 404, 'NOT_FOUND', 'Recording not found.');
     }
 

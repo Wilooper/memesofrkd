@@ -11,7 +11,6 @@
       enableComments: true,
       enableLikes: true,
     },
-    commentsLoadedFor: null,
   };
 
   let player = null;
@@ -23,15 +22,32 @@
     return state.recordings[state.activeIndex];
   }
 
-  async function selectRecording(index, { autoplay = false } = {}) {
+  function showPostsMenu({ updateHash = true } = {}) {
+    if (player && player.audio) {
+      player.audio.pause();
+    }
+    state.activeIndex = -1;
+    ui.showOnlyGlobalState('posts');
+    if (updateHash && global.location.hash && global.location.hash !== '#posts') {
+      global.history.pushState(null, '', '#posts');
+    }
+    global.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  async function openPostInPlayer(index, { autoplay = false, updateHash = true } = {}) {
     if (index < 0 || index >= state.recordings.length) return;
     state.activeIndex = index;
     const recording = state.recordings[index];
 
-    ui.renderRecordingHeader(recording);
-    ui.renderRecordingsList(state.recordings, recording.recordingId, (idx) => {
-      selectRecording(idx, { autoplay: true });
-    });
+    ui.showOnlyGlobalState('player');
+    ui.renderRecordingHeader(recording, index, state.recordings.length);
+
+    if (updateHash) {
+      const targetHash = `#post=${encodeURIComponent(recording.recordingId)}`;
+      if (global.location.hash !== targetHash) {
+        global.history.pushState(null, '', targetHash);
+      }
+    }
 
     player.setNavigationState({
       canPrev: index > 0,
@@ -179,6 +195,22 @@
     }
   }
 
+  function syncRouteFromHash() {
+    if (state.recordings.length === 0) return;
+    const hash = global.location.hash || '';
+    if (hash.startsWith('#post=')) {
+      const targetId = decodeURIComponent(hash.slice('#post='.length));
+      const idx = state.recordings.findIndex((r) => r.recordingId === targetId);
+      if (idx !== -1) {
+        if (state.activeIndex !== idx) {
+          openPostInPlayer(idx, { autoplay: false, updateHash: false });
+        }
+        return;
+      }
+    }
+    showPostsMenu({ updateHash: false });
+  }
+
   async function initApp() {
     ui.showOnlyGlobalState('loading');
 
@@ -196,20 +228,20 @@
       document
         .getElementById('comments-section')
         .classList.toggle('hidden', !state.features.enableComments);
-      document
-        .getElementById('nav-comments-link')
-        .classList.toggle('hidden', !state.features.enableComments);
 
       if (state.recordings.length === 0) {
         ui.showOnlyGlobalState('empty');
         return;
       }
 
-      ui.showOnlyGlobalState('workspace');
-      await selectRecording(0, { autoplay: false });
+      ui.renderPostsGrid(state.recordings, (idx) => {
+        openPostInPlayer(idx, { autoplay: true, updateHash: true });
+      });
+
+      syncRouteFromHash();
     } catch (err) {
       const msgEl = document.getElementById('app-error-message');
-      msgEl.textContent = err.message || 'Could not load recordings.';
+      msgEl.textContent = err.message || 'Could not load posts.';
       ui.showOnlyGlobalState('error');
     }
   }
@@ -221,15 +253,22 @@
       onNavigate: (delta) => {
         const nextIndex = state.activeIndex + delta;
         if (nextIndex >= 0 && nextIndex < state.recordings.length) {
-          selectRecording(nextIndex, { autoplay: true });
+          openPostInPlayer(nextIndex, { autoplay: true, updateHash: true });
         }
       },
     });
 
     document.getElementById('app-retry-btn').addEventListener('click', initApp);
+    document.getElementById('back-to-posts-btn').addEventListener('click', () => showPostsMenu());
+    document.getElementById('nav-posts-btn').addEventListener('click', () => showPostsMenu());
+    document.getElementById('brand-home-link').addEventListener('click', (evt) => {
+      evt.preventDefault();
+      showPostsMenu();
+    });
     document.getElementById('like-btn').addEventListener('click', handleLikeClick);
     document.getElementById('comment-form').addEventListener('submit', handleCommentSubmit);
     document.getElementById('comment-text').addEventListener('input', updateCommentCharCount);
+    global.addEventListener('hashchange', syncRouteFromHash);
 
     initApp();
   });

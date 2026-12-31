@@ -2,8 +2,14 @@
 
 const { getConfig } = require('../lib/config');
 const { getCollections } = require('../lib/mongodb');
-const { generateReadSasUrl } = require('../lib/azure');
-const { isValidBlobName, getContentTypeForBlob } = require('../lib/validation');
+const { listContainerBlobs, generateReadSasUrl } = require('../lib/azure');
+const {
+  isValidBlobName,
+  deriveSubtitleBlobName,
+  deriveRecordingIdFromBlobName,
+  formatTitleFromBlobName,
+  getContentTypeForBlob,
+} = require('../lib/validation');
 const { allowMethods, sendJson, handleUnexpectedError } = require('../lib/responses');
 
 module.exports = async function handler(req, res) {
@@ -11,32 +17,106 @@ module.exports = async function handler(req, res) {
 
   try {
     const config = getConfig();
-    const { recordings } = await getCollections();
 
-    const docs = await recordings
-      .find({ status: 'published' })
-      .sort({ createdAt: -1 })
-      .project({
-        _id: 0,
-        recordingId: 1,
-        title: 1,
-        description: 1,
-        coverBlobName: 1,
-        duration: 1,
-        createdAt: 1,
-        updatedAt: 1,
-        subtitleFilename: 1,
-        subtitleAvailable: 1,
-      })
-      .toArray();
+    // 1. Pull media directly from Azure Blob Storage containers
+    const [audioBlobs, coverBlobs, subtitleBlobs] = await Promise.all([
+      listContainerBlobs('audio'),
+      listContainerBlobs('covers').catch(() => []),
+      listContainerBlobs('subtitles').catch(() => []),
+    ]);
+
+    const coverByStem = new Map();
+    for (const c of coverBlobs) {
+      coverByStem.set(c.stem.toLowerCase(), c.name);
+    }
+    const subtitleNames = new Set(subtitleBlobs.map((s) => s.name.toLowerCase()));
+
+    // 2. Load optional MongoDB metadata overrides (degrades gracefully if MongoDB is unavailable)
+    let mongoDocs = [];
+    let mongoAvailable = false;
+    try {
+      const { recordings } = await getCollections();
+      mongoDocs = await recordings
+        .find({})
+        .sort({ createdAt: -1 })
+        .project({ _id: 0 })
+        .toArray();
+      mongoAvailable = true;
+    } catch (dbErr) {
+      console.warn('[GET /api/songs] MongoDB metadata unavailable; serving directly from Azure:', dbErr.message);
+    }
+
+    const mongoByAudioBlob = new Map();
+    for (const doc of mongoDocs) {
+      if (doc.audioBlobName) {
+        mongoByAudioBlob.set(doc.audioBlobName.toLowerCase(), doc);
+      }
+    }
+
+    // 3. Build unified post list from Azure audio blobs + MongoDB metadata
+    const mergedPosts = [];
+    const seenAudio = new Set();
+
+    for (const blob of audioBlobs) {
+      const key = blob.name.toLowerCase();
+      seenAudio.add(key);
+      const meta = mongoByAudioBlob.get(key);
+
+      // Respect explicit admin draft status when metadata exists
+      if (meta && meta.status === 'draft') {
+        continue;
+      }
+
+      const expectedSub = deriveSubtitleBlobName(blob.name);
+      const hasSubtitle = expectedSub ? subtitleNames.has(expectedSub.toLowerCase()) : false;
+      const coverBlobName =
+        (meta && meta.coverBlobName) || coverByStem.get(blob.stem.toLowerCase()) || null;
+
+      mergedPosts.push({
+        recordingId: (meta && meta.recordingId) || deriveRecordingIdFromBlobName(blob.name),
+        title: (meta && meta.title) || formatTitleFromBlobName(blob.name),
+        description: (meta && meta.description) || '',
+        coverBlobName,
+        duration: (meta && meta.duration) || 0,
+        createdAt: (meta && meta.createdAt) || blob.lastModified,
+        updatedAt: (meta && meta.updatedAt) || blob.lastModified,
+        subtitleAvailable: hasSubtitle,
+        subtitleFilename: expectedSub,
+      });
+    }
+
+    // Also include any published MongoDB records whose audio blob wasn't returned in the first list
+    for (const doc of mongoDocs) {
+      if (doc.status !== 'published' || !doc.audioBlobName) continue;
+      const key = doc.audioBlobName.toLowerCase();
+      if (seenAudio.has(key)) continue;
+
+      const expectedSub = deriveSubtitleBlobName(doc.audioBlobName);
+      const hasSubtitle = expectedSub ? subtitleNames.has(expectedSub.toLowerCase()) : Boolean(doc.subtitleAvailable);
+
+      mergedPosts.push({
+        recordingId: doc.recordingId,
+        title: doc.title,
+        description: doc.description || '',
+        coverBlobName: doc.coverBlobName || null,
+        duration: doc.duration || 0,
+        createdAt: doc.createdAt,
+        updatedAt: doc.updatedAt,
+        subtitleAvailable: hasSubtitle,
+        subtitleFilename: expectedSub,
+      });
+    }
+
+    mergedPosts.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
 
     const enriched = await Promise.all(
-      docs.map(async (doc) => {
+      mergedPosts.map(async (post) => {
         let coverUrl = null;
-        if (doc.coverBlobName && isValidBlobName(doc.coverBlobName, 'cover')) {
+        if (post.coverBlobName && isValidBlobName(post.coverBlobName, 'cover')) {
           try {
-            const sas = await generateReadSasUrl('covers', doc.coverBlobName, {
-              contentType: getContentTypeForBlob(doc.coverBlobName, 'cover'),
+            const sas = await generateReadSasUrl('covers', post.coverBlobName, {
+              contentType: getContentTypeForBlob(post.coverBlobName, 'cover'),
+              skipExistsCheck: true,
             });
             coverUrl = sas.url;
           } catch (_) {
@@ -45,15 +125,15 @@ module.exports = async function handler(req, res) {
         }
 
         return {
-          recordingId: doc.recordingId,
-          title: doc.title,
-          description: doc.description || '',
+          recordingId: post.recordingId,
+          title: post.title,
+          description: post.description,
           coverUrl,
-          duration: doc.duration || 0,
-          createdAt: doc.createdAt,
-          updatedAt: doc.updatedAt,
-          subtitleAvailable: Boolean(doc.subtitleAvailable),
-          subtitleFilename: doc.subtitleFilename || null,
+          duration: post.duration,
+          createdAt: post.createdAt,
+          updatedAt: post.updatedAt,
+          subtitleAvailable: post.subtitleAvailable,
+          subtitleFilename: post.subtitleFilename,
         };
       })
     );
@@ -65,8 +145,8 @@ module.exports = async function handler(req, res) {
         ok: true,
         appName: config.appName,
         features: {
-          enableComments: config.features.enableComments,
-          enableLikes: config.features.enableLikes,
+          enableComments: config.features.enableComments && mongoAvailable,
+          enableLikes: config.features.enableLikes && mongoAvailable,
         },
         recordings: enriched,
       },

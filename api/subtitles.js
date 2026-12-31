@@ -1,11 +1,17 @@
 'use strict';
 
 const { getCollections } = require('../lib/mongodb');
-const { blobExists, generateReadSasUrl, downloadSmallTextBlob } = require('../lib/azure');
+const {
+  listContainerBlobs,
+  blobExists,
+  generateReadSasUrl,
+  downloadSmallTextBlob,
+} = require('../lib/azure');
 const { getAdminSession } = require('../lib/auth');
 const {
   isValidRecordingId,
   deriveSubtitleBlobName,
+  deriveRecordingIdFromBlobName,
   validateWebVttContent,
 } = require('../lib/validation');
 const { allowMethods, sendJson, sendError, handleUnexpectedError } = require('../lib/responses');
@@ -19,30 +25,46 @@ module.exports = async function handler(req, res) {
       return sendError(res, 400, 'INVALID_ID', 'A valid recording id query parameter is required.');
     }
 
-    const { recordings } = await getCollections();
-    const recording = await recordings.findOne(
-      { recordingId: id },
-      {
-        projection: {
-          _id: 0,
-          recordingId: 1,
-          status: 1,
-          audioBlobName: 1,
-          subtitleFilename: 1,
-          subtitleAvailable: 1,
-        },
-      }
-    );
+    let recordingsCol = null;
+    let recording = null;
 
-    if (!recording) {
+    try {
+      const cols = await getCollections();
+      recordingsCol = cols.recordings;
+      recording = await recordingsCol.findOne(
+        { recordingId: id },
+        {
+          projection: {
+            _id: 0,
+            recordingId: 1,
+            status: 1,
+            audioBlobName: 1,
+            subtitleFilename: 1,
+            subtitleAvailable: 1,
+          },
+        }
+      );
+    } catch (_) {
+      recordingsCol = null;
+    }
+
+    if (recording && recording.status !== 'published' && !getAdminSession(req)) {
       return sendError(res, 404, 'NOT_FOUND', 'Recording not found.');
     }
 
-    if (recording.status !== 'published') {
-      const adminSession = getAdminSession(req);
-      if (!adminSession) {
+    if (!recording) {
+      const audioBlobs = await listContainerBlobs('audio');
+      const match = audioBlobs.find((b) => deriveRecordingIdFromBlobName(b.name) === id);
+      if (!match) {
         return sendError(res, 404, 'NOT_FOUND', 'Recording not found.');
       }
+      recording = {
+        recordingId: id,
+        status: 'published',
+        audioBlobName: match.name,
+        subtitleFilename: null,
+        subtitleAvailable: false,
+      };
     }
 
     const subtitleFilename = deriveSubtitleBlobName(recording.audioBlobName);
@@ -64,17 +86,19 @@ module.exports = async function handler(req, res) {
 
     const exists = await blobExists('subtitles', subtitleFilename);
     if (!exists) {
-      if (recording.subtitleAvailable !== false || recording.subtitleFilename !== subtitleFilename) {
-        await recordings.updateOne(
-          { recordingId: recording.recordingId },
-          {
-            $set: {
-              subtitleFilename,
-              subtitleAvailable: false,
-              subtitleCheckedAt: new Date(),
-            },
-          }
-        );
+      if (recordingsCol && (recording.subtitleAvailable !== false || recording.subtitleFilename !== subtitleFilename)) {
+        await recordingsCol
+          .updateOne(
+            { recordingId: recording.recordingId },
+            {
+              $set: {
+                subtitleFilename,
+                subtitleAvailable: false,
+                subtitleCheckedAt: new Date(),
+              },
+            }
+          )
+          .catch(() => {});
       }
 
       return sendJson(
@@ -96,17 +120,6 @@ module.exports = async function handler(req, res) {
       const rawVtt = await downloadSmallTextBlob('subtitles', subtitleFilename);
       const vttCheck = validateWebVttContent(rawVtt);
       if (!vttCheck.valid) {
-        await recordings.updateOne(
-          { recordingId: recording.recordingId },
-          {
-            $set: {
-              subtitleFilename,
-              subtitleAvailable: false,
-              subtitleCheckedAt: new Date(),
-            },
-          }
-        );
-
         return sendJson(
           res,
           200,
@@ -139,19 +152,22 @@ module.exports = async function handler(req, res) {
 
     const sas = await generateReadSasUrl('subtitles', subtitleFilename, {
       contentType: 'text/vtt; charset=utf-8',
+      skipExistsCheck: true,
     });
 
-    if (recording.subtitleAvailable !== true || recording.subtitleFilename !== subtitleFilename) {
-      await recordings.updateOne(
-        { recordingId: recording.recordingId },
-        {
-          $set: {
-            subtitleFilename,
-            subtitleAvailable: true,
-            subtitleCheckedAt: new Date(),
-          },
-        }
-      );
+    if (recordingsCol && (recording.subtitleAvailable !== true || recording.subtitleFilename !== subtitleFilename)) {
+      await recordingsCol
+        .updateOne(
+          { recordingId: recording.recordingId },
+          {
+            $set: {
+              subtitleFilename,
+              subtitleAvailable: true,
+              subtitleCheckedAt: new Date(),
+            },
+          }
+        )
+        .catch(() => {});
     }
 
     sendJson(

@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="description" content="MEMEsofRKD — Dedicated audio listening experience.">
-  <title>MEMEsofRKD — Audio Listening Room</title>
+  <title>MEMEsofRKD — Audio Posts</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -14,14 +14,12 @@
   <div class="page-shell">
     <header class="site-header">
       <div class="container header-inner">
-        <a href="/" class="brand" aria-label="MEMEsofRKD Home">
+        <a href="#posts" class="brand" id="brand-home-link" aria-label="MEMEsofRKD Posts">
           <span class="brand-mark" aria-hidden="true"></span>
           <span class="brand-name">MEMEsofRKD</span>
         </a>
         <nav class="header-nav" aria-label="Primary navigation">
-          <a href="#recordings-section" class="nav-link">Recordings</a>
-          <a href="#comments-section" class="nav-link" id="nav-comments-link">Comments</a>
-          <a href="/admin" class="nav-link nav-link-subtle">Admin</a>
+          <button type="button" id="nav-posts-btn" class="nav-btn">Posts</button>
         </nav>
       </div>
     </header>
@@ -30,27 +28,46 @@
       <!-- Global Loading State -->
       <section id="app-loading" class="state-card" aria-live="polite">
         <div class="spinner" aria-hidden="true"></div>
-        <p class="state-title">Loading recordings</p>
+        <p class="state-title">Loading posts</p>
         <p class="state-text">Preparing the listening room.</p>
       </section>
 
       <!-- Global Error State -->
       <section id="app-error" class="state-card state-error hidden" role="alert">
-        <p class="state-title">Unable to load recordings</p>
+        <p class="state-title">Unable to load posts</p>
         <p class="state-text" id="app-error-message">Please check your connection and try again.</p>
         <button type="button" id="app-retry-btn" class="btn btn-secondary">Try again</button>
       </section>
 
       <!-- Empty State -->
       <section id="app-empty" class="state-card hidden" aria-live="polite">
-        <p class="state-title">No recordings published yet</p>
-        <p class="state-text">New audio recordings on MEMEsofRKD will appear here as soon as they are published.</p>
+        <p class="state-title">No audio posts yet</p>
+        <p class="state-text">Audio posts on MEMEsofRKD will appear here as soon as they are available.</p>
       </section>
 
-      <!-- Main Listening Workspace -->
-      <div id="listening-workspace" class="listening-workspace hidden">
-        <!-- Player & Recording Stage -->
-        <section class="player-stage" aria-label="Audio Player">
+      <!-- Main Menu: Posts Only -->
+      <section id="posts-view" class="posts-view hidden" aria-label="Audio Posts">
+        <div class="posts-header">
+          <h1 class="posts-heading">Posts</h1>
+          <span id="posts-count" class="section-meta"></span>
+        </div>
+        <ul id="posts-grid" class="posts-grid" role="list"></ul>
+      </section>
+
+      <!-- Dedicated Player View (with Comments embedded inside the Player) -->
+      <section id="player-view" class="player-view hidden" aria-label="Audio Player">
+        <div class="player-topbar">
+          <button type="button" id="back-to-posts-btn" class="back-btn">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="19" y1="12" x2="5" y2="12"></line>
+              <polyline points="12 19 5 12 12 5"></polyline>
+            </svg>
+            <span>All posts</span>
+          </button>
+          <span id="player-position-label" class="section-meta"></span>
+        </div>
+
+        <article class="player-stage">
           <div class="stage-grid">
             <div class="cover-column">
               <div class="cover-frame" id="cover-frame">
@@ -68,7 +85,7 @@
                 <span class="pill pill-lavender hidden" id="subtitle-status-pill">Subtitles available</span>
               </div>
 
-              <h1 class="recording-title" id="recording-title">Select a recording</h1>
+              <h1 class="recording-title" id="recording-title">Select a post</h1>
               <p class="recording-description" id="recording-description"></p>
 
               <!-- Inline Player Status / Error Banner -->
@@ -77,7 +94,7 @@
                 <button type="button" id="player-retry-btn" class="link-btn hidden">Retry</button>
               </div>
 
-              <!-- Hidden native audio element with crossorigin for WebVTT track support -->
+              <!-- Native HTML5 Audio Element -->
               <audio id="audio-element" preload="metadata" crossorigin="anonymous"></audio>
 
               <!-- Live WebVTT Subtitle Display -->
@@ -112,7 +129,7 @@
               <!-- Primary & Secondary Transport Controls -->
               <div class="controls-bar">
                 <div class="transport-group">
-                  <button type="button" id="prev-btn" class="icon-btn" aria-label="Previous recording" title="Previous (P)">
+                  <button type="button" id="prev-btn" class="icon-btn" aria-label="Previous post" title="Previous (P)">
                     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                       <polygon points="19 20 9 12 19 4 19 20"></polygon>
                       <line x1="5" y1="19" x2="5" y2="5"></line>
@@ -130,7 +147,7 @@
                     </svg>
                   </button>
 
-                  <button type="button" id="next-btn" class="icon-btn" aria-label="Next recording" title="Next (N)">
+                  <button type="button" id="next-btn" class="icon-btn" aria-label="Next post" title="Next (N)">
                     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                       <polygon points="5 4 15 12 5 20 5 4"></polygon>
                       <line x1="19" y1="5" x2="19" y2="19"></line>
@@ -139,7 +156,6 @@
                 </div>
 
                 <div class="utility-group">
-                  <!-- Playback Speed -->
                   <label class="sr-only" for="speed-select">Playback speed</label>
                   <select id="speed-select" class="speed-select" aria-label="Playback speed" title="Playback speed">
                     <option value="0.75">0.75x</option>
@@ -149,12 +165,10 @@
                     <option value="2">2.0x</option>
                   </select>
 
-                  <!-- Subtitles Toggle (hidden when no valid subtitle exists) -->
                   <button type="button" id="subtitle-toggle-btn" class="control-pill hidden" aria-pressed="false" title="Toggle subtitles (C)">
                     Subtitles
                   </button>
 
-                  <!-- Volume & Mute -->
                   <div class="volume-control">
                     <button type="button" id="mute-btn" class="icon-btn" aria-label="Mute" title="Mute or Unmute (M)">
                       <svg id="icon-volume" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -201,74 +215,64 @@
               </div>
             </div>
           </div>
-        </section>
 
-        <!-- Recordings List Section -->
-        <section id="recordings-section" class="content-section hidden" aria-label="All Recordings">
-          <div class="section-header">
-            <h2 class="section-title">Library</h2>
-            <span id="recordings-count" class="section-meta"></span>
-          </div>
-          <ul id="recordings-list" class="recordings-list" role="list"></ul>
-        </section>
+          <!-- Comments Embedded Inside the Player -->
+          <div id="comments-section" class="player-comments" aria-label="Comments">
+            <div class="section-header">
+              <h2 class="section-title">Comments</h2>
+              <span id="comments-count" class="section-meta"></span>
+            </div>
 
-        <!-- Comments Section -->
-        <section id="comments-section" class="content-section" aria-label="Listener Comments">
-          <div class="section-header">
-            <h2 class="section-title">Listener Notes</h2>
-            <span id="comments-count" class="section-meta"></span>
-          </div>
+            <form id="comment-form" class="comment-form" novalidate>
+              <div class="form-row">
+                <div class="field-group">
+                  <label for="comment-name" class="field-label">Display name</label>
+                  <input
+                    type="text"
+                    id="comment-name"
+                    name="displayName"
+                    class="text-input"
+                    maxlength="60"
+                    required
+                    autocomplete="nickname"
+                    placeholder="Your name"
+                  >
+                </div>
+                <div class="hp-field" aria-hidden="true">
+                  <label for="comment-website">Website</label>
+                  <input type="text" id="comment-website" name="website" tabindex="-1" autocomplete="off">
+                </div>
+              </div>
 
-          <form id="comment-form" class="comment-form" novalidate>
-            <div class="form-row">
               <div class="field-group">
-                <label for="comment-name" class="field-label">Display name</label>
-                <input
-                  type="text"
-                  id="comment-name"
-                  name="displayName"
-                  class="text-input"
-                  maxlength="60"
+                <div class="label-row">
+                  <label for="comment-text" class="field-label">Comment</label>
+                  <span id="comment-char-count" class="char-count">0 / 1000</span>
+                </div>
+                <textarea
+                  id="comment-text"
+                  name="text"
+                  class="textarea-input"
+                  rows="3"
+                  maxlength="1000"
                   required
-                  autocomplete="nickname"
-                  placeholder="Your name"
-                >
+                  placeholder="Share a thought about this post..."
+                ></textarea>
               </div>
-              <!-- Honeypot spam trap (visually hidden) -->
-              <div class="hp-field" aria-hidden="true">
-                <label for="comment-website">Website</label>
-                <input type="text" id="comment-website" name="website" tabindex="-1" autocomplete="off">
+
+              <div class="form-actions">
+                <p id="comment-form-feedback" class="form-feedback" aria-live="polite"></p>
+                <button type="submit" id="comment-submit-btn" class="btn btn-primary">Post comment</button>
               </div>
-            </div>
+            </form>
 
-            <div class="field-group">
-              <div class="label-row">
-                <label for="comment-text" class="field-label">Comment</label>
-                <span id="comment-char-count" class="char-count">0 / 1000</span>
-              </div>
-              <textarea
-                id="comment-text"
-                name="text"
-                class="textarea-input"
-                rows="3"
-                maxlength="1000"
-                required
-                placeholder="Share a thought about this recording..."
-              ></textarea>
-            </div>
-
-            <div class="form-actions">
-              <p id="comment-form-feedback" class="form-feedback" aria-live="polite"></p>
-              <button type="submit" id="comment-submit-btn" class="btn btn-primary">Post comment</button>
-            </div>
-          </form>
-
-          <div id="comments-loading" class="inline-state hidden">Loading comments...</div>
-          <div id="comments-error" class="inline-state inline-state-error hidden">Unable to load comments.</div>
-          <div id="comments-empty" class="inline-state hidden">No comments yet. Be the first to leave a note.</div>
-          <ul id="comments-list" class="comments-list" role="list"></ul>
-        </section>
-      </div>
+            <div id="comments-loading" class="inline-state hidden">Loading comments...</div>
+            <div id="comments-error" class="inline-state inline-state-error hidden">Unable to load comments.</div>
+            <div id="comments-empty" class="inline-state hidden">No comments yet. Be the first to leave a note.</div>
+            <ul id="comments-list" class="comments-list" role="list"></ul>
+          </div>
+        </article>
+      </section>
     </main>
 
     <footer class="site-footer">

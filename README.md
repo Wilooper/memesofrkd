@@ -140,4 +140,3 @@ Place matching filenames in your private containers:
 - `subtitles/recording-final.vtt`
 
 When `recording-final.m4a` is loaded, `/api/subtitles` automatically checks for `recording-final.vtt` in `AZURE_SUBTITLES_CONTAINER`, validates its `WEBVTT` header, and attaches a temporary read-only SAS URL when valid.
-# memesofrkd

@@ -1,10 +1,46 @@
 'use strict';
 
 const { getCollections } = require('../lib/mongodb');
-const { generateReadSasUrl } = require('../lib/azure');
+const { listContainerBlobs, generateReadSasUrl } = require('../lib/azure');
 const { getAdminSession } = require('../lib/auth');
-const { isValidRecordingId, isValidBlobName, getContentTypeForBlob } = require('../lib/validation');
+const {
+  isValidRecordingId,
+  isValidBlobName,
+  deriveRecordingIdFromBlobName,
+  getContentTypeForBlob,
+} = require('../lib/validation');
 const { allowMethods, sendJson, sendError, handleUnexpectedError } = require('../lib/responses');
+
+async function resolveRecording(id, req) {
+  // 1. Check MongoDB metadata first when available
+  try {
+    const { recordings } = await getCollections();
+    const doc = await recordings.findOne(
+      { recordingId: id },
+      { projection: { _id: 0, recordingId: 1, status: 1, audioBlobName: 1, duration: 1 } }
+    );
+    if (doc) {
+      if (doc.status !== 'published' && !getAdminSession(req)) {
+        return null;
+      }
+      return doc;
+    }
+  } catch (dbErr) {
+    console.warn('[GET /api/audio] MongoDB lookup unavailable; resolving directly from Azure:', dbErr.message);
+  }
+
+  // 2. Fallback: match directly against Azure audio blobs by derived recordingId
+  const audioBlobs = await listContainerBlobs('audio');
+  const match = audioBlobs.find((b) => deriveRecordingIdFromBlobName(b.name) === id);
+  if (!match) return null;
+
+  return {
+    recordingId: id,
+    status: 'published',
+    audioBlobName: match.name,
+    duration: 0,
+  };
+}
 
 module.exports = async function handler(req, res) {
   if (!allowMethods(req, res, ['GET'])) return;
@@ -15,22 +51,9 @@ module.exports = async function handler(req, res) {
       return sendError(res, 400, 'INVALID_ID', 'A valid recording id query parameter is required.');
     }
 
-    const { recordings } = await getCollections();
-    const recording = await recordings.findOne(
-      { recordingId: id },
-      { projection: { _id: 0, recordingId: 1, status: 1, audioBlobName: 1, duration: 1 } }
-    );
-
+    const recording = await resolveRecording(id, req);
     if (!recording) {
       return sendError(res, 404, 'NOT_FOUND', 'Recording not found.');
-    }
-
-    // Draft recordings can only be previewed by an authenticated administrator
-    if (recording.status !== 'published') {
-      const adminSession = getAdminSession(req);
-      if (!adminSession) {
-        return sendError(res, 404, 'NOT_FOUND', 'Recording not found.');
-      }
     }
 
     if (!isValidBlobName(recording.audioBlobName, 'audio')) {
