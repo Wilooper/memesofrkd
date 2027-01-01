@@ -148,6 +148,20 @@
       shortcutsHint.classList.toggle('hidden', isPicture);
     }
 
+    const downloadBtn = document.getElementById('download-btn');
+    if (downloadBtn) {
+      if (isPicture) {
+        downloadBtn.classList.add('hidden');
+        downloadBtn.setAttribute('href', '#');
+      } else {
+        downloadBtn.setAttribute(
+          'href',
+          `/api/audio?id=${encodeURIComponent(recording.recordingId)}&download=1`
+        );
+        downloadBtn.classList.remove('hidden');
+      }
+    }
+
     const formatted = formatDate(recording.createdAt);
 
     if (isPicture) {

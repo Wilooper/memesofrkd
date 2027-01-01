@@ -1,5 +1,6 @@
 'use strict';
 
+const path = require('path');
 const { getCollections } = require('../lib/mongodb');
 const { listContainerBlobs, generateReadSasUrl } = require('../lib/azure');
 const { getAdminSession } = require('../lib/auth');
@@ -9,14 +10,20 @@ const {
   deriveRecordingIdFromBlobName,
   getContentTypeForBlob,
 } = require('../lib/validation');
-const { allowMethods, sendJson, sendError, handleUnexpectedError } = require('../lib/responses');
+const {
+  allowMethods,
+  sendJson,
+  sendError,
+  setSecurityHeaders,
+  handleUnexpectedError,
+} = require('../lib/responses');
 
 async function resolveRecording(id, req) {
   try {
     const { recordings } = await getCollections();
     const doc = await recordings.findOne(
       { recordingId: id },
-      { projection: { _id: 0, recordingId: 1, status: 1, audioBlobName: 1, duration: 1, postType: 1 } }
+      { projection: { _id: 0, recordingId: 1, title: 1, status: 1, audioBlobName: 1, duration: 1, postType: 1 } }
     );
     if (doc) {
       if (doc.postType === 'picture' || !doc.audioBlobName) return null;
@@ -35,10 +42,22 @@ async function resolveRecording(id, req) {
 
   return {
     recordingId: id,
+    title: '',
     status: 'published',
     audioBlobName: match.name,
     duration: 0,
   };
+}
+
+function buildDownloadFilename(recording) {
+  const ext = path.extname(recording.audioBlobName || '').toLowerCase() || '.m4a';
+  const baseSource = recording.title || path.basename(recording.audioBlobName || 'recording', ext);
+  const clean = String(baseSource)
+    .replace(/[^a-zA-Z0-9._ -]+/g, '')
+    .trim()
+    .replace(/\s+/g, '-')
+    .slice(0, 80);
+  return `${clean || 'recording'}${ext}`;
 }
 
 module.exports = async function handler(req, res) {
@@ -59,15 +78,31 @@ module.exports = async function handler(req, res) {
       return sendError(res, 422, 'INVALID_MEDIA', 'Recording audio configuration is invalid.');
     }
 
+    const isDownload = req.query.download === '1' || req.query.download === 'true';
     const contentType = getContentTypeForBlob(recording.audioBlobName, 'audio');
+    const downloadFilename = isDownload ? buildDownloadFilename(recording) : undefined;
+    const contentDisposition = isDownload
+      ? `attachment; filename="${downloadFilename}"`
+      : undefined;
+
     let sas;
     try {
-      sas = await generateReadSasUrl('audio', recording.audioBlobName, { contentType });
+      sas = await generateReadSasUrl('audio', recording.audioBlobName, {
+        contentType,
+        contentDisposition,
+      });
     } catch (err) {
       if (err && err.code === 'BLOB_NOT_FOUND') {
         return sendError(res, 404, 'AUDIO_UNAVAILABLE', 'The audio file for this recording is currently unavailable.');
       }
       throw err;
+    }
+
+    if (isDownload) {
+      setSecurityHeaders(res);
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('Location', sas.url);
+      return res.status(307).end();
     }
 
     const cacheHeader =
@@ -83,6 +118,7 @@ module.exports = async function handler(req, res) {
         recordingId: recording.recordingId,
         url: sas.url,
         fastStreamUrl: `/api/audio-fast?id=${encodeURIComponent(recording.recordingId)}`,
+        downloadUrl: `/api/audio?id=${encodeURIComponent(recording.recordingId)}&download=1`,
         expiresAt: sas.expiresAt,
         contentType,
         duration: recording.duration || 0,

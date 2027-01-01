@@ -249,9 +249,12 @@ async function main() {
       async downloadBlobRange(container, name, offset, count) {
         return fakeAudioBuffer.subarray(offset, offset + count);
       },
-      async generateReadSasUrl(container, name) {
+      async generateReadSasUrl(container, name, opts = {}) {
+        const rscd = opts && opts.contentDisposition
+          ? `&rscd=${encodeURIComponent(opts.contentDisposition)}`
+          : '';
         return {
-          url: `https://mock.blob.core.windows.net/${container}/${name}?sp=r&sig=mock`,
+          url: `https://mock.blob.core.windows.net/${container}/${name}?sp=r${rscd}&sig=mock`,
           expiresAt: new Date(Date.now() + 900000).toISOString(),
         };
       },
@@ -340,6 +343,19 @@ async function main() {
     assert.strictEqual(saveRes.statusCode, 201);
     assert.strictEqual(saveRes.body.recording.postType, 'picture');
     assert.strictEqual(saveRes.body.recording.pictureBlobName, 'funny-post.png');
+  });
+
+  const audioHandler = require('../api/audio');
+  await runTest('GET /api/audio?download=1 redirects (307) to Azure SAS with attachment Content-Disposition', async () => {
+    const dlRes = createMockRes();
+    await audioHandler(
+      { method: 'GET', headers: {}, query: { id: 'morning-echoes', download: '1' } },
+      dlRes
+    );
+    assert.strictEqual(dlRes.statusCode, 307);
+    const loc = dlRes.getHeader('location') || '';
+    assert.ok(loc.includes('morning-echoes.m4a'));
+    assert.ok(loc.includes('rscd=attachment'));
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
