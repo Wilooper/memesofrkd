@@ -61,6 +61,16 @@
     return data;
   }
 
+  function extractAzureXmlError(xmlText) {
+    if (!xmlText || typeof xmlText !== 'string') return '';
+    const codeMatch = xmlText.match(/<Code>([^<]+)<\/Code>/i);
+    const msgMatch = xmlText.match(/<Message>([^<\n]+)/i);
+    const parts = [];
+    if (codeMatch && codeMatch[1]) parts.push(codeMatch[1].trim());
+    if (msgMatch && msgMatch[1]) parts.push(msgMatch[1].trim());
+    return parts.join(': ');
+  }
+
   const Api = {
     getVisitorId: getOrCreateVisitorId,
 
@@ -171,12 +181,74 @@
     },
 
     adminRequestUploadUrl({ mediaType, fileName, fileSize, postType, linkedAudioBlob }) {
-      const body = { mediaType, fileName, fileSize };
+      const body = { action: 'sign', mediaType, fileName, fileSize };
       if (postType) body.postType = postType;
       if (linkedAudioBlob) body.linkedAudioBlob = linkedAudioBlob;
       return requestJson('/api/admin/upload', {
         method: 'POST',
         body,
+      });
+    },
+
+    adminVerifyUpload({ mediaType, blobName, postType, linkedAudioBlob, postId }) {
+      const body = { action: 'verify', mediaType, blobName };
+      if (postType) body.postType = postType;
+      if (linkedAudioBlob) body.linkedAudioBlob = linkedAudioBlob;
+      if (postId) body.postId = postId;
+      return requestJson('/api/admin/upload', {
+        method: 'POST',
+        body,
+      });
+    },
+
+    /**
+     * Server-relayed binary upload to Azure for files <= 4 MB (covers, pictures, subtitles, small audio)
+     * used automatically if direct browser-to-Azure PUT is blocked by CORS or mobile networks.
+     */
+    adminUploadViaServer({ mediaType, file, postType, linkedAudioBlob, postId, onProgress }) {
+      return new Promise((resolve, reject) => {
+        const params = new URLSearchParams({
+          mediaType,
+          fileName: file.name,
+        });
+        if (postType) params.set('postType', postType);
+        if (linkedAudioBlob) params.set('linkedAudioBlob', linkedAudioBlob);
+        if (postId) params.set('postId', postId);
+
+        const xhr = new XMLHttpRequest();
+        xhr.open('PUT', `/api/admin/upload?${params.toString()}`, true);
+        xhr.withCredentials = true;
+        xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+
+        xhr.upload.onprogress = (evt) => {
+          if (evt.lengthComputable && typeof onProgress === 'function') {
+            const pct = Math.round((evt.loaded / evt.total) * 100);
+            onProgress(pct);
+          }
+        };
+
+        xhr.onload = () => {
+          let data = null;
+          try {
+            data = JSON.parse(xhr.responseText || '{}');
+          } catch (_) {
+            data = null;
+          }
+          if (xhr.status >= 200 && xhr.status < 300 && data && data.ok) {
+            resolve(data);
+          } else {
+            const msg =
+              (data && data.error && data.error.message) ||
+              `Server upload to Azure failed (HTTP ${xhr.status}).`;
+            reject(new Error(msg));
+          }
+        };
+
+        xhr.onerror = () => {
+          reject(new Error('Network error while uploading via server to Azure.'));
+        };
+
+        xhr.send(file);
       });
     },
 
@@ -188,6 +260,7 @@
       return new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
         xhr.open('PUT', uploadUrl, true);
+        xhr.timeout = 0;
 
         const headers = requiredHeaders || {};
         Object.keys(headers).forEach((key) => {
@@ -202,19 +275,30 @@
         };
 
         xhr.onload = () => {
-          if (xhr.status >= 200 && xhr.status < 300) {
+          if (xhr.status === 200 || xhr.status === 201) {
             resolve();
           } else {
-            reject(
-              new Error(
-                `Direct upload failed (HTTP ${xhr.status}). Verify Azure CORS rules allow PUT from this origin.`
-              )
+            const azureDetail = extractAzureXmlError(xhr.responseText);
+            const err = new Error(
+              azureDetail
+                ? `Azure upload failed (HTTP ${xhr.status} — ${azureDetail}).`
+                : `Direct Azure upload failed (HTTP ${xhr.status}). Verify Azure CORS allows PUT from this origin.`
             );
+            err.status = xhr.status;
+            reject(err);
           }
         };
 
         xhr.onerror = () => {
-          reject(new Error('Network error during direct upload to Azure Blob Storage.'));
+          const err = new Error(
+            'Direct upload to Azure was blocked (network or CORS error). Check Azure Blob CORS rules for PUT.'
+          );
+          err.isNetworkOrCors = true;
+          reject(err);
+        };
+
+        xhr.onabort = () => {
+          reject(new Error('Upload was cancelled before completing.'));
         };
 
         xhr.send(file);

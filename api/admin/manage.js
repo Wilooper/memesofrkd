@@ -2,7 +2,7 @@
 
 const { requireAdmin } = require('../../lib/auth');
 const { getCollections } = require('../../lib/mongodb');
-const { blobExists, deleteBlobIfExists } = require('../../lib/azure');
+const { blobExists, getBlobProperties, deleteBlobIfExists } = require('../../lib/azure');
 const {
   findPostById,
   normalizePostDoc,
@@ -25,6 +25,39 @@ const {
   sendError,
   handleUnexpectedError,
 } = require('../../lib/responses');
+
+async function verifyBlobInAzure(containerKey, blobName, label) {
+  try {
+    const props = await getBlobProperties(containerKey, blobName);
+    if (!props || !props.contentLength || props.contentLength <= 0) {
+      return `${label} "${blobName}" in Azure container "${containerKey}" is empty (0 bytes). Please upload it again.`;
+    }
+    return null;
+  } catch (err) {
+    if (err && err.code === 'BLOB_NOT_FOUND') {
+      return `${label} "${blobName}" was not found in Azure container "${containerKey}". Please upload the file to Azure first.`;
+    }
+    throw err;
+  }
+}
+
+async function verifyPostMediaInAzure({ postType, audioBlobName, coverBlobName, pictureBlobName }) {
+  if (postType === 'picture') {
+    if (pictureBlobName) {
+      return verifyBlobInAzure('pictures', pictureBlobName, 'Picture file');
+    }
+    return null;
+  }
+  if (audioBlobName) {
+    const audioErr = await verifyBlobInAzure('audio', audioBlobName, 'Audio file');
+    if (audioErr) return audioErr;
+  }
+  if (coverBlobName) {
+    const coverErr = await verifyBlobInAzure('covers', coverBlobName, 'Cover file');
+    if (coverErr) return coverErr;
+  }
+  return null;
+}
 
 async function inspectSubtitleStatus(audioBlobName) {
   if (!audioBlobName) {
@@ -236,6 +269,15 @@ module.exports = async function handler(req, res) {
 
       const now = new Date();
       const postType = validation.value.postType || 'audio';
+      const missingMediaErr = await verifyPostMediaInAzure({
+        postType,
+        audioBlobName: validation.value.audioBlobName,
+        coverBlobName: validation.value.coverBlobName,
+        pictureBlobName: validation.value.pictureBlobName,
+      });
+      if (missingMediaErr) {
+        return sendError(res, 400, 'BLOB_NOT_FOUND_IN_AZURE', missingMediaErr);
+      }
       const isPicture = postType === 'picture';
       const primaryBlob = isPicture
         ? validation.value.pictureBlobName
@@ -388,6 +430,22 @@ module.exports = async function handler(req, res) {
       };
 
       const nextType = updates.postType || existingNormalized.postType;
+      if (
+        updates.audioBlobName !== undefined ||
+        updates.coverBlobName !== undefined ||
+        updates.pictureBlobName !== undefined
+      ) {
+        const missingMediaErr = await verifyPostMediaInAzure({
+          postType: nextType,
+          audioBlobName: updates.audioBlobName !== undefined ? updates.audioBlobName : undefined,
+          coverBlobName: updates.coverBlobName !== undefined ? updates.coverBlobName : undefined,
+          pictureBlobName: updates.pictureBlobName !== undefined ? updates.pictureBlobName : undefined,
+        });
+        if (missingMediaErr) {
+          return sendError(res, 400, 'BLOB_NOT_FOUND_IN_AZURE', missingMediaErr);
+        }
+      }
+
       if (nextType === 'picture') {
         updates.audioBlobName = null;
         updates.coverBlobName = null;

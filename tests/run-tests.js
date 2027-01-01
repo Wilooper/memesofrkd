@@ -342,8 +342,27 @@ async function main() {
       async blobExists(container, name) {
         return (azureBlobs[container] || []).some((b) => b.name === name);
       },
-      async getBlobProperties() {
-        return { contentLength: fakeAudioBuffer.length, contentType: 'audio/mp4', etag: '"v1"', metadata: {} };
+      async ensureContainerExists() {
+        return true;
+      },
+      async uploadBufferDirect(container, name, buffer) {
+        const list = azureBlobs[container] || [];
+        const existingIdx = list.findIndex((b) => b.name === name);
+        const ext = path.extname(name);
+        const item = { name, stem: name.slice(0, name.length - ext.length), ext, size: buffer.length, lastModified: new Date(), metadata: {} };
+        if (existingIdx >= 0) list[existingIdx] = item; else list.push(item);
+        return { container, blobName: name, size: buffer.length };
+      },
+      invalidateBlobCache() {},
+      async getBlobProperties(container, name) {
+        const list = azureBlobs[container] || [];
+        const found = list.find((b) => b.name === name);
+        if (!found) {
+          const err = new Error(`Blob "${name}" was not found.`);
+          err.code = 'BLOB_NOT_FOUND';
+          throw err;
+        }
+        return { contentLength: found.size || fakeAudioBuffer.length, contentType: 'audio/mp4', etag: '"v1"', metadata: found.metadata || {} };
       },
       async downloadBlobRange(container, name, offset, count) {
         return fakeAudioBuffer.subarray(offset, offset + count);
@@ -643,6 +662,58 @@ async function main() {
     assert.strictEqual(delPicRes.statusCode, 200);
     assert.strictEqual(azureBlobs.pictures.some((b) => b.name === 'weekend-meme.jpg'), false);
     assert.strictEqual(store.recordings.some((r) => r.postId === picDoc.postId), false);
+  });
+
+  await runTest('POST /api/admin/upload verify rejects missing Azure blobs and links verified audio+cover', async () => {
+    // Missing blob must fail verification with 404 (never falsely show Uploaded)
+    const missingRes = createMockRes();
+    await adminUploadHandler(
+      {
+        method: 'POST',
+        headers: { origin: 'http://localhost:3000', host: 'localhost:3000', cookie: adminCookie },
+        body: { action: 'verify', postType: 'audio', mediaType: 'audio', blobName: 'never-uploaded.m4a' },
+      },
+      missingRes
+    );
+    assert.strictEqual(missingRes.statusCode, 404);
+
+    // Saving a post whose audio file is missing in Azure must be rejected with 400
+    const ghostSaveRes = createMockRes();
+    await adminManageHandler(
+      {
+        method: 'POST',
+        headers: { origin: 'http://localhost:3000', host: 'localhost:3000', cookie: adminCookie },
+        query: {},
+        body: {
+          postType: 'audio',
+          title: 'Ghost Audio',
+          audioBlobName: 'never-uploaded.m4a',
+          status: 'published',
+        },
+      },
+      ghostSaveRes
+    );
+    assert.strictEqual(ghostSaveRes.statusCode, 400);
+
+    // Verified cover linked to existing audio succeeds and writes Azure metadata
+    const okVerifyRes = createMockRes();
+    await adminUploadHandler(
+      {
+        method: 'POST',
+        headers: { origin: 'http://localhost:3000', host: 'localhost:3000', cookie: adminCookie },
+        body: {
+          action: 'verify',
+          postType: 'audio',
+          mediaType: 'cover',
+          blobName: 'morning-echoes.jpg',
+          linkedAudioBlob: 'morning-echoes.m4a',
+        },
+      },
+      okVerifyRes
+    );
+    assert.strictEqual(okVerifyRes.statusCode, 200);
+    assert.strictEqual(okVerifyRes.body.verified, true);
+    assert.strictEqual(okVerifyRes.body.linked, true);
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);

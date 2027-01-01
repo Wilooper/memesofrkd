@@ -86,6 +86,7 @@
         picInput.value = '';
         document.getElementById('rec-picture-blob').value = '';
         document.getElementById('upload-picture-status').textContent = '';
+    document.getElementById('upload-bundle-status').textContent = '';
       }
     }
   }
@@ -108,6 +109,15 @@
     });
   }
 
+  const MAX_SERVER_FALLBACK_BYTES = 4 * 1024 * 1024;
+
+  function formatBytes(bytes) {
+    if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
   async function handleDirectUpload(mediaType, inputId, statusId, targetFieldId) {
     const postType = document.getElementById('rec-post-type').value;
 
@@ -125,13 +135,15 @@
     const statusEl = document.getElementById(statusId);
     const file = input.files && input.files[0];
 
+    statusEl.classList.remove('form-feedback-error');
+
     if (!file) {
       statusEl.textContent = 'Select a file first.';
       return null;
     }
 
     // If uploading a cover or subtitle while an audio file is selected (not yet uploaded),
-    // upload the audio file first so the cover/subtitle links to its exact Azure blob stem.
+    // upload and verify the audio file first so the cover/subtitle links to its exact Azure blob.
     let linkedAudioBlob = document.getElementById('rec-audio-blob').value.trim();
     if ((mediaType === 'cover' || mediaType === 'subtitle') && !linkedAudioBlob) {
       const pendingAudioInput = document.getElementById('upload-audio-input');
@@ -143,40 +155,83 @@
           'rec-audio-blob'
         );
         if (!audioResult) {
-          statusEl.textContent = 'Upload the audio file first so the cover can be linked to it.';
+          statusEl.textContent = 'Audio upload did not complete, so cover was not uploaded.';
+          statusEl.classList.add('form-feedback-error');
           return null;
         }
         linkedAudioBlob = audioResult.blobName;
       }
     }
 
-    statusEl.textContent = 'Requesting upload access...';
+    const editId = document.getElementById('rec-edit-id').value.trim();
+    statusEl.textContent = 'Requesting Azure upload access...';
+
     try {
-      const tokenData = await api.adminRequestUploadUrl({
-        mediaType,
-        postType,
-        linkedAudioBlob: mediaType === 'cover' || mediaType === 'subtitle' ? linkedAudioBlob : undefined,
-        fileName: file.name,
-        fileSize: file.size,
-      });
+      let verifiedData = null;
+      let targetContainer = '';
 
-      statusEl.textContent = 'Uploading 0%...';
-      await api.uploadFileDirectToAzure(
-        tokenData.uploadUrl,
-        file,
-        tokenData.requiredHeaders,
-        (pct) => {
-          statusEl.textContent = `Uploading ${pct}%...`;
+      try {
+        const tokenData = await api.adminRequestUploadUrl({
+          mediaType,
+          postType,
+          linkedAudioBlob: mediaType === 'cover' || mediaType === 'subtitle' ? linkedAudioBlob : undefined,
+          fileName: file.name,
+          fileSize: file.size,
+        });
+        targetContainer = tokenData.container;
+
+        statusEl.textContent = 'Uploading to Azure 0%...';
+        await api.uploadFileDirectToAzure(
+          tokenData.uploadUrl,
+          file,
+          tokenData.requiredHeaders,
+          (pct) => {
+            statusEl.textContent = `Uploading to Azure ${pct}%...`;
+          }
+        );
+
+        // Mandatory server-side verification: confirm the file genuinely exists in Azure (> 0 bytes)
+        // and link audio <-> cover metadata in Azure BEFORE showing "Uploaded"
+        statusEl.textContent = 'Verifying file in Azure...';
+        verifiedData = await api.adminVerifyUpload({
+          mediaType,
+          postType,
+          blobName: tokenData.blobName,
+          linkedAudioBlob: mediaType === 'cover' || mediaType === 'subtitle' ? linkedAudioBlob : undefined,
+          postId: editId || undefined,
+        });
+      } catch (directErr) {
+        // Automatic server-to-Azure fallback for small files (<= 4 MB) if browser CORS/network blocks direct PUT
+        if (file.size <= MAX_SERVER_FALLBACK_BYTES && (directErr.isNetworkOrCors || directErr.status === 0 || directErr.status === 403)) {
+          statusEl.textContent = 'Retrying upload via server to Azure...';
+          verifiedData = await api.adminUploadViaServer({
+            mediaType,
+            file,
+            postType,
+            linkedAudioBlob: mediaType === 'cover' || mediaType === 'subtitle' ? linkedAudioBlob : undefined,
+            postId: editId || undefined,
+            onProgress: (pct) => {
+              statusEl.textContent = `Uploading via server ${pct}%...`;
+            },
+          });
+          targetContainer = verifiedData.container;
+        } else {
+          throw directErr;
         }
-      );
+      }
 
+      if (!verifiedData || !verifiedData.verified || !verifiedData.blobName) {
+        throw new Error('Azure did not confirm the uploaded file. Please try again.');
+      }
+
+      const sizeText = verifiedData.size ? ` (${formatBytes(verifiedData.size)})` : '';
       statusEl.textContent =
-        mediaType === 'cover' && linkedAudioBlob
-          ? `Uploaded & linked: ${tokenData.blobName}`
-          : `Uploaded: ${tokenData.blobName}`;
+        mediaType === 'cover' && verifiedData.linked
+          ? `Uploaded, verified & linked in Azure: ${verifiedData.blobName}${sizeText}`
+          : `Uploaded & verified in Azure: ${verifiedData.blobName}${sizeText}`;
 
       if (targetFieldId) {
-        document.getElementById(targetFieldId).value = tokenData.blobName;
+        document.getElementById(targetFieldId).value = verifiedData.blobName;
       }
 
       if (mediaType === 'audio') {
@@ -187,12 +242,79 @@
       }
 
       input.value = '';
-      showNotice(`Uploaded ${tokenData.blobName} to private Azure container (${tokenData.container}).`);
-      return tokenData;
+      showNotice(
+        `Verified ${verifiedData.blobName}${sizeText} in Azure container (${targetContainer || verifiedData.container}).`
+      );
+      return verifiedData;
     } catch (err) {
-      statusEl.textContent = err.message || 'Upload failed.';
+      statusEl.textContent = err.message || 'Upload to Azure failed.';
+      statusEl.classList.add('form-feedback-error');
+      showNotice(err.message || 'Upload to Azure failed.', true);
       return null;
     }
+  }
+
+  async function handleAudioBundleUpload() {
+    const bundleStatus = document.getElementById('upload-bundle-status');
+    const audioInput = document.getElementById('upload-audio-input');
+    const coverInput = document.getElementById('upload-cover-input');
+    const subInput = document.getElementById('upload-subtitle-input');
+    const hasAudioFile = Boolean(audioInput.files && audioInput.files[0]);
+    const hasCoverFile = Boolean(coverInput.files && coverInput.files[0]);
+    const hasSubFile = Boolean(subInput.files && subInput.files[0]);
+
+    bundleStatus.classList.remove('form-feedback-error');
+
+    if (!hasAudioFile && !hasCoverFile && !hasSubFile) {
+      bundleStatus.textContent = 'Select an audio file (and optional cover) first.';
+      return;
+    }
+
+    bundleStatus.textContent = 'Uploading to Azure...';
+
+    if (hasAudioFile) {
+      const audioRes = await handleDirectUpload(
+        'audio',
+        'upload-audio-input',
+        'upload-audio-status',
+        'rec-audio-blob'
+      );
+      if (!audioRes) {
+        bundleStatus.textContent = 'Audio upload failed. Cover was not uploaded.';
+        bundleStatus.classList.add('form-feedback-error');
+        return;
+      }
+    }
+
+    if (hasCoverFile) {
+      const coverRes = await handleDirectUpload(
+        'cover',
+        'upload-cover-input',
+        'upload-cover-status',
+        'rec-cover-blob'
+      );
+      if (!coverRes) {
+        bundleStatus.textContent = 'Cover upload failed.';
+        bundleStatus.classList.add('form-feedback-error');
+        return;
+      }
+    }
+
+    if (hasSubFile) {
+      const subRes = await handleDirectUpload(
+        'subtitle',
+        'upload-subtitle-input',
+        'upload-subtitle-status',
+        null
+      );
+      if (!subRes) {
+        bundleStatus.textContent = 'Subtitle upload failed.';
+        bundleStatus.classList.add('form-feedback-error');
+        return;
+      }
+    }
+
+    bundleStatus.textContent = 'Uploaded, verified & linked in Azure. Click Save post to publish.';
   }
 
   function resetRecordingForm() {
@@ -212,6 +334,7 @@
     document.getElementById('upload-cover-status').textContent = '';
     document.getElementById('upload-subtitle-status').textContent = '';
     document.getElementById('upload-picture-status').textContent = '';
+    document.getElementById('upload-bundle-status').textContent = '';
     document.getElementById('editor-heading').textContent = 'Create Post';
     document.getElementById('rec-save-btn').textContent = 'Save post';
     document.getElementById('recording-form-feedback').textContent = '';
@@ -723,6 +846,7 @@
     document.getElementById('upload-cover-btn').addEventListener('click', () => {
       handleDirectUpload('cover', 'upload-cover-input', 'upload-cover-status', 'rec-cover-blob');
     });
+    document.getElementById('upload-audio-bundle-btn').addEventListener('click', handleAudioBundleUpload);
     document.getElementById('upload-subtitle-btn').addEventListener('click', () => {
       handleDirectUpload('subtitle', 'upload-subtitle-input', 'upload-subtitle-status', null);
     });
