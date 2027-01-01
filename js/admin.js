@@ -39,11 +39,55 @@
     document.getElementById('admin-notice').classList.add('hidden');
   }
 
-  function syncPostTypeFields() {
-    const postType = document.getElementById('rec-post-type').value;
+  function setPostTypeMode(nextType, { clearOpposite = true } = {}) {
+    const postType = nextType === 'picture' ? 'picture' : 'audio';
     const isPicture = postType === 'picture';
+
+    const selectEl = document.getElementById('rec-post-type');
+    if (selectEl.value !== postType) {
+      selectEl.value = postType;
+    }
+
+    const audioTab = document.getElementById('tab-post-audio');
+    const picTab = document.getElementById('tab-post-picture');
+    audioTab.classList.toggle('is-active', !isPicture);
+    audioTab.setAttribute('aria-selected', String(!isPicture));
+    picTab.classList.toggle('is-active', isPicture);
+    picTab.setAttribute('aria-selected', String(isPicture));
+
+    document.getElementById('audio-upload-panel').classList.toggle('hidden', isPicture);
+    document.getElementById('picture-upload-panel').classList.toggle('hidden', !isPicture);
     document.getElementById('audio-fields-group').classList.toggle('hidden', isPicture);
     document.getElementById('picture-fields-group').classList.toggle('hidden', !isPicture);
+
+    // Strictly disable and clear opposite type's inputs so audio+cover and picture can never mix
+    const audioInput = document.getElementById('upload-audio-input');
+    const coverInput = document.getElementById('upload-cover-input');
+    const subInput = document.getElementById('upload-subtitle-input');
+    const picInput = document.getElementById('upload-picture-input');
+
+    audioInput.disabled = isPicture;
+    coverInput.disabled = isPicture;
+    subInput.disabled = isPicture;
+    picInput.disabled = !isPicture;
+
+    if (clearOpposite) {
+      if (isPicture) {
+        audioInput.value = '';
+        coverInput.value = '';
+        subInput.value = '';
+        document.getElementById('rec-audio-blob').value = '';
+        document.getElementById('rec-cover-blob').value = '';
+        document.getElementById('rec-duration').value = '0';
+        document.getElementById('upload-audio-status').textContent = '';
+        document.getElementById('upload-cover-status').textContent = '';
+        document.getElementById('upload-subtitle-status').textContent = '';
+      } else {
+        picInput.value = '';
+        document.getElementById('rec-picture-blob').value = '';
+        document.getElementById('upload-picture-status').textContent = '';
+      }
+    }
   }
 
   function detectAudioDuration(file) {
@@ -65,19 +109,53 @@
   }
 
   async function handleDirectUpload(mediaType, inputId, statusId, targetFieldId) {
+    const postType = document.getElementById('rec-post-type').value;
+
+    // Enforce strict separation between Audio Post and Picture Post
+    if (postType === 'audio' && mediaType === 'picture') {
+      showNotice('Cannot upload a picture post inside an Audio Post. Switch to Picture Post first.', true);
+      return null;
+    }
+    if (postType === 'picture' && mediaType !== 'picture') {
+      showNotice('Picture Posts cannot include audio, covers, or subtitles. Switch to Audio Post first.', true);
+      return null;
+    }
+
     const input = document.getElementById(inputId);
     const statusEl = document.getElementById(statusId);
     const file = input.files && input.files[0];
 
     if (!file) {
       statusEl.textContent = 'Select a file first.';
-      return;
+      return null;
+    }
+
+    // If uploading a cover or subtitle while an audio file is selected (not yet uploaded),
+    // upload the audio file first so the cover/subtitle links to its exact Azure blob stem.
+    let linkedAudioBlob = document.getElementById('rec-audio-blob').value.trim();
+    if ((mediaType === 'cover' || mediaType === 'subtitle') && !linkedAudioBlob) {
+      const pendingAudioInput = document.getElementById('upload-audio-input');
+      if (pendingAudioInput.files && pendingAudioInput.files[0]) {
+        const audioResult = await handleDirectUpload(
+          'audio',
+          'upload-audio-input',
+          'upload-audio-status',
+          'rec-audio-blob'
+        );
+        if (!audioResult) {
+          statusEl.textContent = 'Upload the audio file first so the cover can be linked to it.';
+          return null;
+        }
+        linkedAudioBlob = audioResult.blobName;
+      }
     }
 
     statusEl.textContent = 'Requesting upload access...';
     try {
       const tokenData = await api.adminRequestUploadUrl({
         mediaType,
+        postType,
+        linkedAudioBlob: mediaType === 'cover' || mediaType === 'subtitle' ? linkedAudioBlob : undefined,
         fileName: file.name,
         fileSize: file.size,
       });
@@ -92,17 +170,16 @@
         }
       );
 
-      statusEl.textContent = `Uploaded: ${tokenData.blobName}`;
+      statusEl.textContent =
+        mediaType === 'cover' && linkedAudioBlob
+          ? `Uploaded & linked: ${tokenData.blobName}`
+          : `Uploaded: ${tokenData.blobName}`;
+
       if (targetFieldId) {
         document.getElementById(targetFieldId).value = tokenData.blobName;
       }
 
-      if (mediaType === 'picture') {
-        document.getElementById('rec-post-type').value = 'picture';
-        syncPostTypeFields();
-      } else if (mediaType === 'audio') {
-        document.getElementById('rec-post-type').value = 'audio';
-        syncPostTypeFields();
+      if (mediaType === 'audio') {
         const durationSec = await detectAudioDuration(file);
         if (durationSec > 0) {
           document.getElementById('rec-duration').value = String(durationSec);
@@ -111,41 +188,63 @@
 
       input.value = '';
       showNotice(`Uploaded ${tokenData.blobName} to private Azure container (${tokenData.container}).`);
+      return tokenData;
     } catch (err) {
       statusEl.textContent = err.message || 'Upload failed.';
+      return null;
     }
   }
 
   function resetRecordingForm() {
     document.getElementById('rec-edit-id').value = '';
     document.getElementById('rec-title').value = '';
-    document.getElementById('rec-post-type').value = 'audio';
     document.getElementById('rec-description').value = '';
     document.getElementById('rec-audio-blob').value = '';
     document.getElementById('rec-cover-blob').value = '';
     document.getElementById('rec-picture-blob').value = '';
     document.getElementById('rec-duration').value = '0';
     document.getElementById('rec-status').value = 'published';
+    document.getElementById('upload-audio-input').value = '';
+    document.getElementById('upload-cover-input').value = '';
+    document.getElementById('upload-subtitle-input').value = '';
+    document.getElementById('upload-picture-input').value = '';
+    document.getElementById('upload-audio-status').textContent = '';
+    document.getElementById('upload-cover-status').textContent = '';
+    document.getElementById('upload-subtitle-status').textContent = '';
+    document.getElementById('upload-picture-status').textContent = '';
     document.getElementById('editor-heading').textContent = 'Create Post';
     document.getElementById('rec-save-btn').textContent = 'Save post';
     document.getElementById('recording-form-feedback').textContent = '';
-    syncPostTypeFields();
+
+    document.getElementById('rec-post-type').disabled = false;
+    document.getElementById('tab-post-audio').disabled = false;
+    document.getElementById('tab-post-picture').disabled = false;
+
+    setPostTypeMode('audio', { clearOpposite: false });
   }
 
   function populateFormForEdit(rec) {
     const isPicture = rec.postType === 'picture';
-    document.getElementById('rec-edit-id').value = rec.recordingId;
+    const postId = rec.postId || rec.recordingId;
+
+    document.getElementById('rec-edit-id').value = postId;
     document.getElementById('rec-title').value = rec.title || '';
-    document.getElementById('rec-post-type').value = isPicture ? 'picture' : 'audio';
     document.getElementById('rec-description').value = rec.description || '';
-    document.getElementById('rec-audio-blob').value = rec.audioBlobName || '';
-    document.getElementById('rec-cover-blob').value = rec.coverBlobName || '';
-    document.getElementById('rec-picture-blob').value = rec.pictureBlobName || '';
-    document.getElementById('rec-duration').value = String(rec.duration || 0);
+    document.getElementById('rec-audio-blob').value = isPicture ? '' : rec.audioBlobName || '';
+    document.getElementById('rec-cover-blob').value = isPicture ? '' : rec.coverBlobName || '';
+    document.getElementById('rec-picture-blob').value = isPicture ? rec.pictureBlobName || '' : '';
+    document.getElementById('rec-duration').value = String(isPicture ? 0 : rec.duration || 0);
     document.getElementById('rec-status').value = rec.status || 'draft';
-    document.getElementById('editor-heading').textContent = `Edit Post: ${rec.title}`;
+    document.getElementById('editor-heading').textContent = `Edit Post: ${rec.title} (${postId})`;
     document.getElementById('rec-save-btn').textContent = 'Update post';
-    syncPostTypeFields();
+
+    setPostTypeMode(isPicture ? 'picture' : 'audio', { clearOpposite: false });
+
+    // Lock post type while editing an existing post so media types never get mixed
+    document.getElementById('rec-post-type').disabled = true;
+    document.getElementById('tab-post-audio').disabled = true;
+    document.getElementById('tab-post-picture').disabled = true;
+
     document.getElementById('recording-editor-section').scrollIntoView({ behavior: 'smooth' });
   }
 
@@ -155,7 +254,7 @@
     const previewAudio = document.getElementById('admin-preview-audio');
 
     try {
-      const audioData = await api.fetchAudioUrl(rec.recordingId);
+      const audioData = await api.fetchAudioUrl(rec.postId || rec.recordingId);
       previewTitle.textContent = `Preview: ${rec.title}`;
       previewAudio.src = audioData.url;
       previewSection.classList.remove('hidden');
@@ -181,10 +280,18 @@
 
     state.recordings.forEach((rec) => {
       const isPicture = rec.postType === 'picture';
+      const postId = rec.postId || rec.recordingId;
       const tr = document.createElement('tr');
 
       const tdTitle = document.createElement('td');
-      tdTitle.textContent = rec.title;
+      const titleMain = document.createElement('div');
+      titleMain.className = 'table-post-title';
+      titleMain.textContent = rec.title;
+      const idSub = document.createElement('div');
+      idSub.className = 'table-post-id';
+      idSub.textContent = `ID: ${postId}`;
+      tdTitle.appendChild(titleMain);
+      tdTitle.appendChild(idSub);
 
       const tdType = document.createElement('td');
       const typePill = document.createElement('span');
@@ -193,7 +300,17 @@
       tdType.appendChild(typePill);
 
       const tdMedia = document.createElement('td');
-      tdMedia.textContent = isPicture ? rec.pictureBlobName || '' : rec.audioBlobName || '';
+      const primaryMedia = document.createElement('div');
+      primaryMedia.textContent = isPicture ? rec.pictureBlobName || '' : rec.audioBlobName || '';
+      tdMedia.appendChild(primaryMedia);
+      if (!isPicture) {
+        const coverMeta = document.createElement('div');
+        coverMeta.className = 'table-post-id';
+        coverMeta.textContent = rec.coverBlobName
+          ? `Cover: ${rec.coverBlobName}`
+          : 'Cover: none';
+        tdMedia.appendChild(coverMeta);
+      }
 
       const tdSub = document.createElement('td');
       const subPill = document.createElement('span');
@@ -231,7 +348,7 @@
       toggleBtn.addEventListener('click', async () => {
         const nextStatus = rec.status === 'published' ? 'draft' : 'published';
         try {
-          await api.adminUpdateRecording({ recordingId: rec.recordingId, status: nextStatus });
+          await api.adminUpdateRecording({ postId, recordingId: postId, status: nextStatus });
           showNotice(`Updated "${rec.title}" to ${nextStatus}.`);
           await loadDashboardData();
         } catch (err) {
@@ -256,12 +373,18 @@
       deleteBtn.className = 'btn btn-danger btn-sm';
       deleteBtn.textContent = 'Delete';
       deleteBtn.addEventListener('click', async () => {
-        if (!global.confirm(`Delete metadata for "${rec.title}"? This also removes its comments and likes.`)) {
+        if (!global.confirm(`Permanently delete "${rec.title}" (${postId})? This removes the post from MongoDB, deletes its media files from Azure Blob Storage, and removes all its comments and likes.`)) {
           return;
         }
         try {
-          await api.adminDeleteRecording(rec.recordingId);
-          showNotice(`Deleted "${rec.title}".`);
+          const result = await api.adminDeleteRecording(postId);
+          const removedCount = Array.isArray(result.deletedBlobs) ? result.deletedBlobs.length : 0;
+          const previewAudio = document.getElementById('admin-preview-audio');
+          if (previewAudio && !previewAudio.paused) {
+            previewAudio.pause();
+          }
+          document.getElementById('admin-preview-section').classList.add('hidden');
+          showNotice(`Deleted "${rec.title}" from MongoDB and removed ${removedCount} file(s) from Azure Blob Storage.`);
           await loadDashboardData();
         } catch (err) {
           showNotice(err.message || 'Delete failed.', true);
@@ -302,9 +425,14 @@
       const header = document.createElement('div');
       header.className = 'comment-header';
 
+      const postId = cmt.postId || cmt.recordingId;
+      const postLabel = cmt.postTitle && cmt.postTitle !== postId
+        ? `${cmt.postTitle} [${postId}]`
+        : postId;
+
       const author = document.createElement('span');
       author.className = 'comment-author';
-      author.textContent = `${cmt.displayName} (${cmt.recordingId})`;
+      author.textContent = `${cmt.displayName} — ${postLabel}`;
 
       const statusPill = document.createElement('span');
       statusPill.className =
@@ -386,50 +514,110 @@
     const saveBtn = document.getElementById('rec-save-btn');
     const editId = document.getElementById('rec-edit-id').value.trim();
     const postType = document.getElementById('rec-post-type').value;
-
-    const payload = {
-      postType,
-      title: document.getElementById('rec-title').value.trim(),
-      description: document.getElementById('rec-description').value.trim(),
-      status: document.getElementById('rec-status').value,
-    };
-
-    if (postType === 'picture') {
-      payload.pictureBlobName = document.getElementById('rec-picture-blob').value.trim();
-    } else {
-      payload.audioBlobName = document.getElementById('rec-audio-blob').value.trim();
-      payload.coverBlobName = document.getElementById('rec-cover-blob').value.trim();
-      payload.duration = Number(document.getElementById('rec-duration').value || 0);
-    }
+    const title = document.getElementById('rec-title').value.trim();
 
     feedback.className = 'form-feedback';
-    if (!payload.title) {
+    if (!title) {
       feedback.textContent = 'Title is required.';
-      feedback.classList.add('form-feedback-error');
-      return;
-    }
-    if (postType === 'picture' && !payload.pictureBlobName) {
-      feedback.textContent = 'Picture blob filename is required for a Picture Post.';
-      feedback.classList.add('form-feedback-error');
-      return;
-    }
-    if (postType === 'audio' && !payload.audioBlobName) {
-      feedback.textContent = 'Audio blob filename is required for an Audio Post.';
       feedback.classList.add('form-feedback-error');
       return;
     }
 
     saveBtn.disabled = true;
-    feedback.textContent = 'Saving...';
 
     try {
-      if (editId) {
-        payload.recordingId = editId;
-        await api.adminUpdateRecording(payload);
-        showNotice(`Updated "${payload.title}".`);
+      // Auto-upload any selected files in the active post type before saving
+      if (postType === 'picture') {
+        const picInput = document.getElementById('upload-picture-input');
+        if (picInput.files && picInput.files[0]) {
+          feedback.textContent = 'Uploading picture to Azure...';
+          const picRes = await handleDirectUpload(
+            'picture',
+            'upload-picture-input',
+            'upload-picture-status',
+            'rec-picture-blob'
+          );
+          if (!picRes) {
+            throw new Error('Picture upload failed.');
+          }
+        }
       } else {
-        await api.adminCreateRecording(payload);
-        showNotice(`Created "${payload.title}".`);
+        const audioInput = document.getElementById('upload-audio-input');
+        if (audioInput.files && audioInput.files[0]) {
+          feedback.textContent = 'Uploading audio to Azure...';
+          const audioRes = await handleDirectUpload(
+            'audio',
+            'upload-audio-input',
+            'upload-audio-status',
+            'rec-audio-blob'
+          );
+          if (!audioRes) {
+            throw new Error('Audio upload failed.');
+          }
+        }
+
+        const coverInput = document.getElementById('upload-cover-input');
+        if (coverInput.files && coverInput.files[0]) {
+          feedback.textContent = 'Uploading linked cover to Azure...';
+          const coverRes = await handleDirectUpload(
+            'cover',
+            'upload-cover-input',
+            'upload-cover-status',
+            'rec-cover-blob'
+          );
+          if (!coverRes) {
+            throw new Error('Cover upload failed.');
+          }
+        }
+
+        const subInput = document.getElementById('upload-subtitle-input');
+        if (subInput.files && subInput.files[0]) {
+          feedback.textContent = 'Uploading subtitle to Azure...';
+          const subRes = await handleDirectUpload(
+            'subtitle',
+            'upload-subtitle-input',
+            'upload-subtitle-status',
+            null
+          );
+          if (!subRes) {
+            throw new Error('Subtitle upload failed.');
+          }
+        }
+      }
+
+      const payload = {
+        postType,
+        title,
+        description: document.getElementById('rec-description').value.trim(),
+        status: document.getElementById('rec-status').value,
+      };
+
+      if (postType === 'picture') {
+        payload.pictureBlobName = document.getElementById('rec-picture-blob').value.trim();
+        if (!payload.pictureBlobName) {
+          throw new Error('Select or enter a picture file for a Picture Post.');
+        }
+      } else {
+        payload.audioBlobName = document.getElementById('rec-audio-blob').value.trim();
+        payload.coverBlobName = document.getElementById('rec-cover-blob').value.trim();
+        payload.duration = Number(document.getElementById('rec-duration').value || 0);
+        if (!payload.audioBlobName) {
+          throw new Error('Select or enter an audio file for an Audio Post.');
+        }
+      }
+
+      feedback.textContent = 'Saving post and linking metadata...';
+
+      if (editId) {
+        payload.postId = editId;
+        payload.recordingId = editId;
+        const result = await api.adminUpdateRecording(payload);
+        const savedId = (result.recording && result.recording.postId) || editId;
+        showNotice(`Updated "${payload.title}" (ID: ${savedId}).`);
+      } else {
+        const result = await api.adminCreateRecording(payload);
+        const savedId = (result.recording && result.recording.postId) || '';
+        showNotice(`Created "${payload.title}"${savedId ? ` (ID: ${savedId})` : ''}.`);
       }
       resetRecordingForm();
       await loadDashboardData();
@@ -495,7 +683,21 @@
     document.getElementById('admin-login-form').addEventListener('submit', handleLogin);
     document.getElementById('admin-logout-btn').addEventListener('click', handleLogout);
     document.getElementById('recording-form').addEventListener('submit', handleSaveRecording);
-    document.getElementById('rec-post-type').addEventListener('change', syncPostTypeFields);
+
+    document.getElementById('rec-post-type').addEventListener('change', (evt) => {
+      setPostTypeMode(evt.target.value, { clearOpposite: true });
+    });
+    document.getElementById('tab-post-audio').addEventListener('click', () => {
+      if (!document.getElementById('tab-post-audio').disabled) {
+        setPostTypeMode('audio', { clearOpposite: true });
+      }
+    });
+    document.getElementById('tab-post-picture').addEventListener('click', () => {
+      if (!document.getElementById('tab-post-picture').disabled) {
+        setPostTypeMode('picture', { clearOpposite: true });
+      }
+    });
+
     document.getElementById('editor-reset-btn').addEventListener('click', resetRecordingForm);
     document.getElementById('new-recording-btn').addEventListener('click', () => {
       resetRecordingForm();
@@ -525,7 +727,7 @@
       handleDirectUpload('subtitle', 'upload-subtitle-input', 'upload-subtitle-status', null);
     });
 
-    syncPostTypeFields();
+    setPostTypeMode('audio', { clearOpposite: false });
     initAdmin();
   });
 })(window);

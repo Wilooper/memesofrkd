@@ -22,25 +22,31 @@ async function resolveRecording(id, req) {
   try {
     const { recordings } = await getCollections();
     const doc = await recordings.findOne(
-      { recordingId: id },
-      { projection: { _id: 0, recordingId: 1, title: 1, status: 1, audioBlobName: 1, duration: 1, postType: 1 } }
+      { $or: [{ postId: id }, { recordingId: id }] },
+      { projection: { _id: 0, postId: 1, recordingId: 1, title: 1, status: 1, audioBlobName: 1, duration: 1, postType: 1 } }
     );
     if (doc) {
       if (doc.postType === 'picture' || !doc.audioBlobName) return null;
       if (doc.status !== 'published' && !getAdminSession(req)) {
         return null;
       }
-      return doc;
+      const canonicalId = doc.postId || doc.recordingId;
+      return { ...doc, postId: canonicalId, recordingId: canonicalId };
     }
   } catch (dbErr) {
     console.warn('[GET /api/audio] MongoDB lookup unavailable; resolving directly from Azure:', dbErr.message);
   }
 
   const audioBlobs = await listContainerBlobs('audio');
-  const match = audioBlobs.find((b) => deriveRecordingIdFromBlobName(b.name) === id);
+  const match = audioBlobs.find(
+    (b) =>
+      (b.metadata && b.metadata.postid === id) ||
+      deriveRecordingIdFromBlobName(b.name) === id
+  );
   if (!match) return null;
 
   return {
+    postId: id,
     recordingId: id,
     title: '',
     status: 'published',
@@ -115,10 +121,11 @@ module.exports = async function handler(req, res) {
       200,
       {
         ok: true,
+        postId: recording.postId,
         recordingId: recording.recordingId,
         url: sas.url,
-        fastStreamUrl: `/api/audio-fast?id=${encodeURIComponent(recording.recordingId)}`,
-        downloadUrl: `/api/audio?id=${encodeURIComponent(recording.recordingId)}&download=1`,
+        fastStreamUrl: `/api/audio-fast?id=${encodeURIComponent(recording.postId)}`,
+        downloadUrl: `/api/audio?id=${encodeURIComponent(recording.postId)}&download=1`,
         expiresAt: sas.expiresAt,
         contentType,
         duration: recording.duration || 0,

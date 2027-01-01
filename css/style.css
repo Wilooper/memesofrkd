@@ -1632,3 +1632,90 @@ textarea:focus-visible {
     text-align: center;
   }
 }
+
+/* ==========================================================================
+   Admin Post-Type Switcher & Linked Upload Panels
+   ========================================================================== */
+
+.post-type-switcher {
+  display: inline-flex;
+  gap: 6px;
+  padding: 4px;
+  margin-bottom: 16px;
+  border-radius: var(--radius-pill);
+  background-color: var(--bg-page);
+  border: 1px solid var(--border-subtle);
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+
+.post-type-tab {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.84rem;
+  font-weight: 600;
+  padding: 8px 16px;
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  transition: background-color var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.post-type-tab:hover:not(:disabled) {
+  color: var(--text-primary);
+}
+
+.post-type-tab.is-active {
+  background-color: var(--ink);
+  color: #ffffff;
+}
+
+.post-type-tab:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.upload-panel {
+  margin-bottom: 20px;
+}
+
+.upload-panel-note {
+  margin: 0 0 12px;
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.upload-grid-single {
+  grid-template-columns: minmax(0, 420px);
+}
+
+.table-post-title {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.table-post-id {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  margin-top: 2px;
+  word-break: break-all;
+}
+
+@media (max-width: 780px) {
+  .post-type-switcher {
+    display: flex;
+    width: 100%;
+  }
+
+  .post-type-tab {
+    flex: 1 1 auto;
+    text-align: center;
+    padding: 8px 12px;
+    font-size: 0.8rem;
+  }
+
+  .upload-grid-single {
+    grid-template-columns: 1fr;
+  }
+}

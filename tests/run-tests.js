@@ -68,6 +68,20 @@ function createMockRes() {
   };
 }
 
+function matchesFilter(doc, filter) {
+  if (!filter || Object.keys(filter).length === 0) return true;
+  for (const [k, v] of Object.entries(filter)) {
+    if (k === '$or' && Array.isArray(v)) {
+      if (!v.some((sub) => matchesFilter(doc, sub))) return false;
+    } else if (v && typeof v === 'object' && Object.prototype.hasOwnProperty.call(v, '$ne')) {
+      if (doc[k] === v.$ne) return false;
+    } else if (doc[k] !== v) {
+      return false;
+    }
+  }
+  return true;
+}
+
 const originalLoad = Module._load;
 const mockedModules = {
   bcryptjs: {
@@ -159,12 +173,16 @@ async function main() {
 
   const validation = require('../lib/validation');
 
-  await runTest('Blob validation supports audio, covers, pictures, and subtitles safely', () => {
+  await runTest('Blob validation & linked cover derivation enforce safe names and matching stems', () => {
     assert.strictEqual(validation.isValidBlobName('recording-final.m4a', 'audio'), true);
     assert.strictEqual(validation.isValidBlobName('meme-01.webp', 'picture'), true);
     assert.strictEqual(validation.isValidBlobName('anim.gif', 'picture'), true);
     assert.strictEqual(validation.isValidBlobName('../evil.jpg', 'picture'), false);
     assert.strictEqual(validation.isValidBlobName('script.js', 'picture'), false);
+    assert.strictEqual(
+      validation.deriveLinkedCoverBlobName('ptm-recording.m4a', 'IMG_9921.PNG'),
+      'ptm-recording.png'
+    );
   });
 
   process.env.AUTH_SECRET = '0123456789abcdef0123456789abcdef0123456789abcdef';
@@ -180,38 +198,80 @@ async function main() {
   const store = { recordings: [], likes: [], comments: [] };
   const mockCollections = {
     recordings: {
-      find() {
+      find(filter = {}) {
+        const matched = store.recordings.filter((r) => matchesFilter(r, filter));
         return {
           sort() { return this; },
           project() { return this; },
-          async toArray() { return store.recordings.map((x) => ({ ...x })); },
+          async toArray() { return matched.map((x) => ({ ...x })); },
         };
       },
       async findOne(filter) {
-        return store.recordings.find((r) => r.recordingId === filter.recordingId) || null;
+        const found = store.recordings.find((r) => matchesFilter(r, filter));
+        return found ? { ...found } : null;
       },
-      async updateOne() { return { matchedCount: 0 }; },
-      async insertOne(doc) { store.recordings.push({ ...doc }); },
-      async deleteOne() { return { deletedCount: 1 }; },
+      async updateOne(filter, update) {
+        const idx = store.recordings.findIndex((r) => matchesFilter(r, filter));
+        if (idx === -1) return { matchedCount: 0 };
+        store.recordings[idx] = { ...store.recordings[idx], ...(update.$set || {}) };
+        return { matchedCount: 1 };
+      },
+      async findOneAndUpdate(filter, update) {
+        const idx = store.recordings.findIndex((r) => matchesFilter(r, filter));
+        if (idx === -1) return null;
+        store.recordings[idx] = { ...store.recordings[idx], ...(update.$set || {}) };
+        return { ...store.recordings[idx] };
+      },
+      async insertOne(doc) {
+        if (store.recordings.some((r) => r.recordingId === doc.recordingId)) {
+          const err = new Error('duplicate');
+          err.code = 11000;
+          throw err;
+        }
+        store.recordings.push({ ...doc });
+      },
+      async deleteOne(filter) {
+        const idx = store.recordings.findIndex((r) => matchesFilter(r, filter));
+        if (idx === -1) return { deletedCount: 0 };
+        store.recordings.splice(idx, 1);
+        return { deletedCount: 1 };
+      },
     },
     likes: {
-      async countDocuments(filter) { return store.likes.filter((l) => l.recordingId === filter.recordingId).length; },
-      async findOne() { return null; },
-      async insertOne(doc) { store.likes.push({ ...doc }); },
-      async deleteMany() {},
+      async countDocuments(filter) {
+        return store.likes.filter((l) => matchesFilter(l, filter)).length;
+      },
+      async findOne(filter) {
+        return store.likes.find((l) => matchesFilter(l, filter)) || null;
+      },
+      async insertOne(doc) {
+        if (store.likes.some((l) => l.recordingId === doc.recordingId && l.visitorId === doc.visitorId)) {
+          const err = new Error('duplicate');
+          err.code = 11000;
+          throw err;
+        }
+        store.likes.push({ ...doc });
+      },
+      async deleteMany(filter) {
+        store.likes = store.likes.filter((l) => !matchesFilter(l, filter));
+      },
     },
     comments: {
-      find(filter) {
-        const matched = store.comments.filter((c) => c.recordingId === filter.recordingId);
+      find(filter = {}) {
+        const matched = store.comments.filter((c) => matchesFilter(c, filter));
         return {
           sort() { return this; },
           limit() { return this; },
           project() { return this; },
-          async toArray() { return matched; },
+          async toArray() { return matched.map((x) => ({ ...x })); },
         };
       },
-      async insertOne(doc) { store.comments.push({ ...doc }); },
-      async deleteMany() {},
+      async insertOne(doc) {
+        store.comments.push({ ...doc });
+      },
+      async deleteMany(filter) {
+        store.comments = store.comments.filter((c) => !matchesFilter(c, filter));
+      },
     },
   };
 
@@ -225,12 +285,37 @@ async function main() {
 
   const fakeAudioBuffer = Buffer.alloc(1048576, 65);
   const azureBlobs = {
-    audio: [{ name: 'morning-echoes.m4a', stem: 'morning-echoes', ext: '.m4a', lastModified: new Date('2026-12-30T10:00:00Z') }],
-    covers: [],
+    audio: [
+      {
+        name: 'morning-echoes.m4a',
+        stem: 'morning-echoes',
+        ext: '.m4a',
+        lastModified: new Date('2026-12-30T10:00:00Z'),
+        metadata: {},
+      },
+    ],
+    covers: [
+      {
+        name: 'morning-echoes.jpg',
+        stem: 'morning-echoes',
+        ext: '.jpg',
+        lastModified: new Date('2026-12-30T10:00:00Z'),
+        metadata: {},
+      },
+    ],
     subtitles: [],
-    pictures: [{ name: 'weekend-meme.jpg', stem: 'weekend-meme', ext: '.jpg', lastModified: new Date('2026-12-31T12:00:00Z') }],
+    pictures: [
+      {
+        name: 'weekend-meme.jpg',
+        stem: 'weekend-meme',
+        ext: '.jpg',
+        lastModified: new Date('2026-12-31T12:00:00Z'),
+        metadata: {},
+      },
+    ],
   };
 
+  const azureMetadataWrites = [];
   const azurePath = require.resolve('../lib/azure');
   require.cache[azurePath] = {
     id: azurePath,
@@ -240,11 +325,25 @@ async function main() {
       async listContainerBlobs(container) {
         return azureBlobs[container] || [];
       },
+      async setBlobMetadata(container, name, meta) {
+        azureMetadataWrites.push({ container, name, meta });
+        const list = azureBlobs[container] || [];
+        const target = list.find((b) => b.name === name);
+        if (target) target.metadata = { ...meta };
+        return true;
+      },
+      async deleteBlobIfExists(container, name) {
+        const list = azureBlobs[container] || [];
+        const idx = list.findIndex((b) => b.name === name);
+        if (idx === -1) return { container, blobName: name, deleted: false };
+        list.splice(idx, 1);
+        return { container, blobName: name, deleted: true };
+      },
       async blobExists(container, name) {
         return (azureBlobs[container] || []).some((b) => b.name === name);
       },
       async getBlobProperties() {
-        return { contentLength: fakeAudioBuffer.length, contentType: 'audio/mp4', etag: '"v1"' };
+        return { contentLength: fakeAudioBuffer.length, contentType: 'audio/mp4', etag: '"v1"', metadata: {} };
       },
       async downloadBlobRange(container, name, offset, count) {
         return fakeAudioBuffer.subarray(offset, offset + count);
@@ -273,22 +372,203 @@ async function main() {
   };
 
   const songsHandler = require('../api/songs');
+  const audioHandler = require('../api/audio');
   const audioFastHandler = require('../api/audio-fast');
+  const likesHandler = require('../api/likes');
+  const commentsHandler = require('../api/comments');
   const adminUploadHandler = require('../api/admin/upload');
   const adminManageHandler = require('../api/admin/manage');
+  const adminCookie = `${auth.SESSION_COOKIE_NAME}=${encodeURIComponent(auth.createSessionToken('admin'))}`;
 
-  await runTest('GET /api/songs discovers both audio posts and picture posts from Azure', async () => {
+  await runTest('GET /api/songs persists Azure posts into MongoDB with unique postId and links covers', async () => {
     const res = createMockRes();
     await songsHandler({ method: 'GET', headers: {}, query: {} }, res);
     assert.strictEqual(res.statusCode, 200);
     assert.strictEqual(res.body.recordings.length, 2);
+    assert.strictEqual(store.recordings.length, 2, 'Discovered Azure posts must be persisted in MongoDB');
+
     const picPost = res.body.recordings.find((r) => r.postType === 'picture');
     const audioPost = res.body.recordings.find((r) => r.postType === 'audio');
-    assert.ok(picPost && picPost.pictureUrl.includes('/pictures/weekend-meme.jpg'));
-    assert.ok(audioPost && audioPost.fastStreamUrl === '/api/audio-fast?id=morning-echoes');
+    assert.ok(picPost && picPost.postId && picPost.pictureUrl.includes('/pictures/weekend-meme.jpg'));
+    assert.ok(audioPost && audioPost.postId && audioPost.coverUrl.includes('/covers/morning-echoes.jpg'));
+    assert.strictEqual(audioPost.fastStreamUrl, `/api/audio-fast?id=${audioPost.postId}`);
   });
 
-  await runTest('GET /api/audio-fast caches opening window on Vercel Edge (206) and redirects later ranges (307) to Azure SAS', async () => {
+  await runTest('POST /api/admin/upload links cover filename to audio stem and blocks mixed post types', async () => {
+    // Cover linked to audio
+    const coverRes = createMockRes();
+    await adminUploadHandler(
+      {
+        method: 'POST',
+        headers: { origin: 'http://localhost:3000', host: 'localhost:3000', cookie: adminCookie },
+        body: {
+          postType: 'audio',
+          mediaType: 'cover',
+          linkedAudioBlob: 'class-ptm.m4a',
+          fileName: 'random_photo_99.jpg',
+          fileSize: 120000,
+        },
+      },
+      coverRes
+    );
+    assert.strictEqual(coverRes.statusCode, 200);
+    assert.strictEqual(coverRes.body.container, 'covers');
+    assert.strictEqual(coverRes.body.blobName, 'class-ptm.jpg');
+
+    // Reject picture inside audio post
+    const badAudioPicRes = createMockRes();
+    await adminUploadHandler(
+      {
+        method: 'POST',
+        headers: { origin: 'http://localhost:3000', host: 'localhost:3000', cookie: adminCookie },
+        body: { postType: 'audio', mediaType: 'picture', fileName: 'meme.jpg', fileSize: 50000 },
+      },
+      badAudioPicRes
+    );
+    assert.strictEqual(badAudioPicRes.statusCode, 400);
+
+    // Reject cover or audio inside picture post
+    const badPicCoverRes = createMockRes();
+    await adminUploadHandler(
+      {
+        method: 'POST',
+        headers: { origin: 'http://localhost:3000', host: 'localhost:3000', cookie: adminCookie },
+        body: { postType: 'picture', mediaType: 'cover', fileName: 'cover.jpg', fileSize: 50000 },
+      },
+      badPicCoverRes
+    );
+    assert.strictEqual(badPicCoverRes.statusCode, 400);
+  });
+
+  await runTest('POST /api/admin/manage rejects mixed audio+picture payloads and links audio+cover in Azure & MongoDB', async () => {
+    // Reject mixed audio + picture
+    const mixedRes1 = createMockRes();
+    await adminManageHandler(
+      {
+        method: 'POST',
+        headers: { origin: 'http://localhost:3000', host: 'localhost:3000', cookie: adminCookie },
+        query: {},
+        body: {
+          postType: 'audio',
+          title: 'Mixed Invalid',
+          audioBlobName: 'class-ptm.m4a',
+          coverBlobName: 'class-ptm.jpg',
+          pictureBlobName: 'meme.jpg',
+          status: 'published',
+        },
+      },
+      mixedRes1
+    );
+    assert.strictEqual(mixedRes1.statusCode, 400);
+
+    // Reject picture post with audio/cover
+    const mixedRes2 = createMockRes();
+    await adminManageHandler(
+      {
+        method: 'POST',
+        headers: { origin: 'http://localhost:3000', host: 'localhost:3000', cookie: adminCookie },
+        query: {},
+        body: {
+          postType: 'picture',
+          title: 'Mixed Picture Invalid',
+          pictureBlobName: 'meme.jpg',
+          coverBlobName: 'class-ptm.jpg',
+          status: 'published',
+        },
+      },
+      mixedRes2
+    );
+    assert.strictEqual(mixedRes2.statusCode, 400);
+
+    // Valid audio post with linked cover
+    azureBlobs.audio.push({ name: 'class-ptm.m4a', stem: 'class-ptm', ext: '.m4a', lastModified: new Date(), metadata: {} });
+    azureBlobs.covers.push({ name: 'class-ptm.jpg', stem: 'class-ptm', ext: '.jpg', lastModified: new Date(), metadata: {} });
+
+    const saveAudioRes = createMockRes();
+    await adminManageHandler(
+      {
+        method: 'POST',
+        headers: { origin: 'http://localhost:3000', host: 'localhost:3000', cookie: adminCookie },
+        query: {},
+        body: {
+          postType: 'audio',
+          title: 'Class PTM Recording',
+          description: 'Audio post with linked cover',
+          audioBlobName: 'class-ptm.m4a',
+          coverBlobName: 'class-ptm.jpg',
+          duration: 320,
+          status: 'published',
+        },
+      },
+      saveAudioRes
+    );
+    assert.strictEqual(saveAudioRes.statusCode, 201);
+    const createdPost = saveAudioRes.body.recording;
+    assert.ok(createdPost.postId && createdPost.postId === createdPost.recordingId);
+    assert.strictEqual(createdPost.coverBlobName, 'class-ptm.jpg');
+    assert.strictEqual(createdPost.pictureBlobName, null);
+
+    // Verify Azure metadata linked audio <-> cover with the exact postId
+    const audioMetaWrite = azureMetadataWrites.find(
+      (w) => w.container === 'audio' && w.name === 'class-ptm.m4a'
+    );
+    const coverMetaWrite = azureMetadataWrites.find(
+      (w) => w.container === 'covers' && w.name === 'class-ptm.jpg'
+    );
+    assert.ok(audioMetaWrite && audioMetaWrite.meta.postid === createdPost.postId);
+    assert.strictEqual(audioMetaWrite.meta.coverblob, 'class-ptm.jpg');
+    assert.ok(coverMetaWrite && coverMetaWrite.meta.postid === createdPost.postId);
+    assert.strictEqual(coverMetaWrite.meta.audioblob, 'class-ptm.m4a');
+  });
+
+  await runTest('Likes and comments bind strictly to each postId and never leak across posts', async () => {
+    const postA = store.recordings[0].postId;
+    const postB = store.recordings[1].postId;
+    assert.notStrictEqual(postA, postB);
+
+    // Like postA
+    const likeResA = createMockRes();
+    await likesHandler(
+      {
+        method: 'POST',
+        headers: { origin: 'http://localhost:3000', host: 'localhost:3000' },
+        body: { postId: postA, visitorId: 'vis_1234567890abcdef' },
+      },
+      likeResA
+    );
+    assert.strictEqual(likeResA.statusCode, 201);
+    assert.strictEqual(likeResA.body.count, 1);
+
+    // Check postB still has 0 likes
+    const likeResB = createMockRes();
+    await likesHandler(
+      { method: 'GET', headers: {}, query: { id: postB, visitorId: 'vis_1234567890abcdef' } },
+      likeResB
+    );
+    assert.strictEqual(likeResB.statusCode, 200);
+    assert.strictEqual(likeResB.body.count, 0);
+
+    // Comment on postA
+    const cmtResA = createMockRes();
+    await commentsHandler(
+      {
+        method: 'POST',
+        headers: { origin: 'http://localhost:3000', host: 'localhost:3000' },
+        body: { postId: postA, displayName: 'Shaurya', text: 'Only for post A!' },
+      },
+      cmtResA
+    );
+    assert.strictEqual(cmtResA.statusCode, 201);
+    assert.strictEqual(cmtResA.body.comment.postId, postA);
+
+    // Check postB has 0 comments
+    const cmtGetB = createMockRes();
+    await commentsHandler({ method: 'GET', headers: {}, query: { id: postB } }, cmtGetB);
+    assert.strictEqual(cmtGetB.statusCode, 200);
+    assert.strictEqual(cmtGetB.body.comments.length, 0);
+  });
+
+  await runTest('GET /api/audio-fast caches opening window (206) and redirects later ranges (307)', async () => {
     const resWindow = createMockRes();
     await audioFastHandler(
       { method: 'GET', headers: { range: 'bytes=0-511' }, query: { id: 'morning-echoes' } },
@@ -308,44 +588,6 @@ async function main() {
     assert.ok(resBeyond.getHeader('location').includes('morning-echoes.m4a?sp=r'));
   });
 
-  await runTest('Authenticated admin can request upload SAS for pictures container and save a picture post', async () => {
-    const cookie = `${auth.SESSION_COOKIE_NAME}=${encodeURIComponent(auth.createSessionToken('admin'))}`;
-
-    const upRes = createMockRes();
-    await adminUploadHandler(
-      {
-        method: 'POST',
-        headers: { origin: 'http://localhost:3000', host: 'localhost:3000', cookie },
-        body: { mediaType: 'picture', fileName: 'Funny Post.png', fileSize: 250000 },
-      },
-      upRes
-    );
-    assert.strictEqual(upRes.statusCode, 200);
-    assert.strictEqual(upRes.body.container, 'pictures');
-    assert.strictEqual(upRes.body.blobName, 'funny-post.png');
-
-    const saveRes = createMockRes();
-    await adminManageHandler(
-      {
-        method: 'POST',
-        headers: { origin: 'http://localhost:3000', host: 'localhost:3000', cookie },
-        query: {},
-        body: {
-          postType: 'picture',
-          title: 'Weekend Mood',
-          description: 'Fresh picture post.',
-          pictureBlobName: 'funny-post.png',
-          status: 'published',
-        },
-      },
-      saveRes
-    );
-    assert.strictEqual(saveRes.statusCode, 201);
-    assert.strictEqual(saveRes.body.recording.postType, 'picture');
-    assert.strictEqual(saveRes.body.recording.pictureBlobName, 'funny-post.png');
-  });
-
-  const audioHandler = require('../api/audio');
   await runTest('GET /api/audio?download=1 redirects (307) to Azure SAS with attachment Content-Disposition', async () => {
     const dlRes = createMockRes();
     await audioHandler(
@@ -356,6 +598,51 @@ async function main() {
     const loc = dlRes.getHeader('location') || '';
     assert.ok(loc.includes('morning-echoes.m4a'));
     assert.ok(loc.includes('rscd=attachment'));
+  });
+
+  await runTest('DELETE /api/admin/manage permanently deletes post from MongoDB, its likes/comments, and its Azure media blobs', async () => {
+    const audioDoc = store.recordings.find((r) => r.audioBlobName === 'class-ptm.m4a');
+    assert.ok(audioDoc, 'Expected class-ptm audio post to exist before delete');
+    const targetId = audioDoc.postId;
+
+    // Seed a like and comment on this post
+    store.likes.push({ postId: targetId, recordingId: targetId, visitorId: 'vis_delete_test_001', createdAt: new Date() });
+    store.comments.push({ commentId: 'cmt_del_1', postId: targetId, recordingId: targetId, displayName: 'Tester', text: 'Bye', moderationStatus: 'approved', createdAt: new Date() });
+
+    const delRes = createMockRes();
+    await adminManageHandler(
+      {
+        method: 'DELETE',
+        headers: { origin: 'http://localhost:3000', host: 'localhost:3000', cookie: adminCookie },
+        query: { id: targetId },
+      },
+      delRes
+    );
+    assert.strictEqual(delRes.statusCode, 200);
+    assert.strictEqual(delRes.body.deletedPostId, targetId);
+    assert.ok(delRes.body.deletedBlobs.some((b) => b.container === 'audio' && b.blobName === 'class-ptm.m4a'));
+    assert.ok(delRes.body.deletedBlobs.some((b) => b.container === 'covers' && b.blobName === 'class-ptm.jpg'));
+    assert.strictEqual(azureBlobs.audio.some((b) => b.name === 'class-ptm.m4a'), false);
+    assert.strictEqual(azureBlobs.covers.some((b) => b.name === 'class-ptm.jpg'), false);
+    assert.strictEqual(store.recordings.some((r) => r.postId === targetId), false);
+    assert.strictEqual(store.likes.some((l) => l.postId === targetId), false);
+    assert.strictEqual(store.comments.some((c) => c.postId === targetId), false);
+
+    // Also delete the picture post and verify Azure pictures blob is removed
+    const picDoc = store.recordings.find((r) => r.pictureBlobName === 'weekend-meme.jpg');
+    assert.ok(picDoc);
+    const delPicRes = createMockRes();
+    await adminManageHandler(
+      {
+        method: 'DELETE',
+        headers: { origin: 'http://localhost:3000', host: 'localhost:3000', cookie: adminCookie },
+        query: { id: picDoc.postId },
+      },
+      delPicRes
+    );
+    assert.strictEqual(delPicRes.statusCode, 200);
+    assert.strictEqual(azureBlobs.pictures.some((b) => b.name === 'weekend-meme.jpg'), false);
+    assert.strictEqual(store.recordings.some((r) => r.postId === picDoc.postId), false);
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);

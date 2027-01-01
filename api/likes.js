@@ -2,12 +2,8 @@
 
 const { getConfig } = require('../lib/config');
 const { getCollections } = require('../lib/mongodb');
-const { listContainerBlobs } = require('../lib/azure');
-const {
-  isValidRecordingId,
-  isValidVisitorId,
-  deriveRecordingIdFromBlobName,
-} = require('../lib/validation');
+const { resolvePostForEngagement } = require('../lib/posts');
+const { isValidRecordingId, isValidVisitorId } = require('../lib/validation');
 const { checkRateLimit } = require('../lib/rateLimit');
 const {
   allowMethods,
@@ -17,27 +13,6 @@ const {
   sendError,
   handleUnexpectedError,
 } = require('../lib/responses');
-
-async function postExistsForEngagement(recordingsCol, recordingId) {
-  const inDb = await recordingsCol.findOne(
-    { recordingId, status: 'published' },
-    { projection: { _id: 1 } }
-  );
-  if (inDb) return true;
-
-  try {
-    const [audioBlobs, pictureBlobs] = await Promise.all([
-      listContainerBlobs('audio'),
-      listContainerBlobs('pictures').catch(() => []),
-    ]);
-    if (audioBlobs.some((b) => deriveRecordingIdFromBlobName(b.name) === recordingId)) {
-      return true;
-    }
-    return pictureBlobs.some((b) => deriveRecordingIdFromBlobName(b.name, 'pic') === recordingId);
-  } catch (_) {
-    return false;
-  }
-}
 
 module.exports = async function handler(req, res) {
   if (!allowMethods(req, res, ['GET', 'POST'])) return;
@@ -51,7 +26,12 @@ module.exports = async function handler(req, res) {
     const { recordings, likes } = await getCollections();
 
     if (req.method === 'GET') {
-      const id = typeof req.query.id === 'string' ? req.query.id.trim() : '';
+      const id =
+        typeof req.query.postId === 'string' && req.query.postId.trim()
+          ? req.query.postId.trim()
+          : typeof req.query.id === 'string'
+            ? req.query.id.trim()
+            : '';
       const visitorId =
         typeof req.query.visitorId === 'string'
           ? req.query.visitorId.trim()
@@ -61,10 +41,11 @@ module.exports = async function handler(req, res) {
         return sendError(res, 400, 'INVALID_ID', 'A valid post id query parameter is required.');
       }
 
+      const postFilter = { $or: [{ postId: id }, { recordingId: id }] };
       const [count, existing] = await Promise.all([
-        likes.countDocuments({ recordingId: id }),
+        likes.countDocuments(postFilter),
         visitorId && isValidVisitorId(visitorId)
-          ? likes.findOne({ recordingId: id, visitorId }, { projection: { _id: 1 } })
+          ? likes.findOne({ ...postFilter, visitorId }, { projection: { _id: 1 } })
           : Promise.resolve(null),
       ]);
 
@@ -73,6 +54,7 @@ module.exports = async function handler(req, res) {
         200,
         {
           ok: true,
+          postId: id,
           recordingId: id,
           count,
           liked: Boolean(existing),
@@ -90,28 +72,35 @@ module.exports = async function handler(req, res) {
     }
 
     const body = await readJsonBody(req);
-    const recordingId = typeof body.recordingId === 'string' ? body.recordingId.trim() : '';
+    const requestedId =
+      typeof body.postId === 'string' && body.postId.trim()
+        ? body.postId.trim()
+        : typeof body.recordingId === 'string'
+          ? body.recordingId.trim()
+          : '';
     const visitorId =
       typeof body.visitorId === 'string'
         ? body.visitorId.trim()
         : String(req.headers['x-visitor-id'] || '').trim();
 
-    if (!isValidRecordingId(recordingId)) {
-      return sendError(res, 400, 'INVALID_ID', 'A valid recordingId is required.');
+    if (!isValidRecordingId(requestedId)) {
+      return sendError(res, 400, 'INVALID_ID', 'A valid postId is required.');
     }
     if (!isValidVisitorId(visitorId)) {
       return sendError(res, 400, 'INVALID_VISITOR_ID', 'A valid visitor identifier is required.');
     }
 
-    const exists = await postExistsForEngagement(recordings, recordingId);
-    if (!exists) {
+    const post = await resolvePostForEngagement(recordings, requestedId);
+    if (!post) {
       return sendError(res, 404, 'NOT_FOUND', 'Post not found.');
     }
 
+    const canonicalId = post.postId;
     let alreadyLiked = false;
     try {
       await likes.insertOne({
-        recordingId,
+        postId: canonicalId,
+        recordingId: canonicalId,
         visitorId,
         createdAt: new Date(),
       });
@@ -123,13 +112,16 @@ module.exports = async function handler(req, res) {
       }
     }
 
-    const count = await likes.countDocuments({ recordingId });
+    const count = await likes.countDocuments({
+      $or: [{ postId: canonicalId }, { recordingId: canonicalId }],
+    });
     return sendJson(
       res,
       alreadyLiked ? 200 : 201,
       {
         ok: true,
-        recordingId,
+        postId: canonicalId,
+        recordingId: canonicalId,
         count,
         liked: true,
         alreadyLiked,

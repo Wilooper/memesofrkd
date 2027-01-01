@@ -2,10 +2,17 @@
 
 const { requireAdmin } = require('../../lib/auth');
 const { getCollections } = require('../../lib/mongodb');
-const { blobExists } = require('../../lib/azure');
+const { blobExists, deleteBlobIfExists } = require('../../lib/azure');
+const {
+  findPostById,
+  normalizePostDoc,
+  linkPostBlobsInAzure,
+  syncPostsWithMongo,
+} = require('../../lib/posts');
 const {
   isValidRecordingId,
   isValidCommentId,
+  isValidBlobName,
   deriveSubtitleBlobName,
   validateRecordingPayload,
   generateRecordingSlugId,
@@ -35,6 +42,92 @@ async function inspectSubtitleStatus(audioBlobName) {
   }
 }
 
+async function findExistingByMediaBlob(recordingsCol, postType, blobName) {
+  if (!blobName) return null;
+  const field = postType === 'picture' ? 'pictureBlobName' : 'audioBlobName';
+  const exact = await recordingsCol.findOne(
+    { [field]: blobName },
+    { projection: { _id: 0 } }
+  );
+  if (exact) return normalizePostDoc(exact);
+
+  const all = await recordingsCol
+    .find({ postType })
+    .project({ _id: 0 })
+    .toArray();
+  const target = blobName.toLowerCase();
+  const matched = all.find(
+    (doc) => typeof doc[field] === 'string' && doc[field].toLowerCase() === target
+  );
+  return matched ? normalizePostDoc(matched) : null;
+}
+
+function evictWarmFastAudioCache(audioBlobName) {
+  const cache = globalThis.__memesOfRkdFastAudioCache;
+  if (!cache || !audioBlobName) return;
+  const prefix = `${audioBlobName}:`;
+  for (const key of cache.keys()) {
+    if (String(key).startsWith(prefix)) {
+      cache.delete(key);
+    }
+  }
+}
+
+async function deletePostMediaFromAzure(postDoc, recordingsCol) {
+  const deletedBlobs = [];
+  const candidates = [];
+
+  if (postDoc.postType === 'picture') {
+    if (postDoc.pictureBlobName && isValidBlobName(postDoc.pictureBlobName, 'picture')) {
+      candidates.push({ container: 'pictures', field: 'pictureBlobName', blobName: postDoc.pictureBlobName });
+    }
+  } else {
+    if (postDoc.audioBlobName && isValidBlobName(postDoc.audioBlobName, 'audio')) {
+      candidates.push({ container: 'audio', field: 'audioBlobName', blobName: postDoc.audioBlobName });
+      const subName = postDoc.subtitleFilename || deriveSubtitleBlobName(postDoc.audioBlobName);
+      if (subName && isValidBlobName(subName, 'subtitle')) {
+        candidates.push({ container: 'subtitles', field: null, blobName: subName });
+      }
+    }
+    if (postDoc.coverBlobName && isValidBlobName(postDoc.coverBlobName, 'cover')) {
+      candidates.push({ container: 'covers', field: 'coverBlobName', blobName: postDoc.coverBlobName });
+    }
+  }
+
+  // Check if any other post in MongoDB still references the same blob before deleting from Azure
+  const otherPosts = await recordingsCol
+    .find({
+      postId: { $ne: postDoc.postId },
+      recordingId: { $ne: postDoc.recordingId },
+    })
+    .project({ _id: 0, audioBlobName: 1, coverBlobName: 1, pictureBlobName: 1 })
+    .toArray();
+
+  await Promise.all(
+    candidates.map(async ({ container, field, blobName }) => {
+      if (field) {
+        const stillUsed = otherPosts.some(
+          (other) =>
+            typeof other[field] === 'string' &&
+            other[field].toLowerCase() === blobName.toLowerCase()
+        );
+        if (stillUsed) return;
+      }
+
+      const result = await deleteBlobIfExists(container, blobName);
+      if (result && result.deleted) {
+        deletedBlobs.push({ container, blobName });
+      }
+    })
+  );
+
+  if (postDoc.audioBlobName) {
+    evictWarmFastAudioCache(postDoc.audioBlobName);
+  }
+
+  return deletedBlobs;
+}
+
 module.exports = async function handler(req, res) {
   if (!allowMethods(req, res, ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'])) return;
   if (!verifyOrigin(req, res)) return;
@@ -49,24 +142,65 @@ module.exports = async function handler(req, res) {
     if (req.method === 'GET') {
       if (resource === 'comments') {
         const filter = {};
-        if (typeof req.query.recordingId === 'string' && isValidRecordingId(req.query.recordingId)) {
-          filter.recordingId = req.query.recordingId.trim();
-        }
-        const items = await comments
-          .find(filter)
-          .sort({ createdAt: -1 })
-          .limit(200)
-          .project({ _id: 0 })
-          .toArray();
+        const targetPostId =
+          typeof req.query.postId === 'string' && req.query.postId.trim()
+            ? req.query.postId.trim()
+            : typeof req.query.recordingId === 'string' && req.query.recordingId.trim()
+              ? req.query.recordingId.trim()
+              : '';
 
-        return sendJson(res, 200, { ok: true, comments: items }, 'no-store');
+        if (targetPostId && isValidRecordingId(targetPostId)) {
+          filter.$or = [{ postId: targetPostId }, { recordingId: targetPostId }];
+        }
+
+        const [items, postDocs] = await Promise.all([
+          comments
+            .find(filter)
+            .sort({ createdAt: -1 })
+            .limit(200)
+            .project({ _id: 0 })
+            .toArray(),
+          recordings
+            .find({})
+            .project({ _id: 0, postId: 1, recordingId: 1, title: 1, postType: 1 })
+            .toArray(),
+        ]);
+
+        const postById = new Map();
+        for (const p of postDocs) {
+          const id = p.postId || p.recordingId;
+          if (id) postById.set(id, p);
+        }
+
+        const enrichedComments = items.map((c) => {
+          const id = c.postId || c.recordingId;
+          const post = postById.get(id);
+          return {
+            ...c,
+            postId: id,
+            recordingId: id,
+            postTitle: (post && post.title) || id,
+          };
+        });
+
+        return sendJson(res, 200, { ok: true, comments: enrichedComments }, 'no-store');
       }
 
-      const docs = await recordings
-        .find({})
-        .sort({ createdAt: -1 })
-        .project({ _id: 0 })
-        .toArray();
+      let docs = [];
+      try {
+        const synced = await syncPostsWithMongo({
+          recordingsCol: recordings,
+          includeDrafts: true,
+        });
+        docs = synced.posts;
+      } catch (_) {
+        const rawDocs = await recordings
+          .find({})
+          .sort({ createdAt: -1 })
+          .project({ _id: 0 })
+          .toArray();
+        docs = rawDocs.map(normalizePostDoc);
+      }
 
       const shouldRefresh = req.query.refreshSubtitles === '1' || req.query.refreshSubtitles === 'true';
       if (shouldRefresh) {
@@ -77,7 +211,7 @@ module.exports = async function handler(req, res) {
             doc.subtitleFilename = sub.subtitleFilename;
             doc.subtitleAvailable = sub.subtitleAvailable;
             await recordings.updateOne(
-              { recordingId: doc.recordingId },
+              { $or: [{ postId: doc.postId }, { recordingId: doc.recordingId }] },
               {
                 $set: {
                   subtitleFilename: sub.subtitleFilename,
@@ -101,29 +235,72 @@ module.exports = async function handler(req, res) {
       }
 
       const now = new Date();
-      let recordingId =
-        typeof body.recordingId === 'string' && body.recordingId.trim()
-          ? body.recordingId.trim()
-          : generateRecordingSlugId(validation.value.title);
+      const postType = validation.value.postType || 'audio';
+      const isPicture = postType === 'picture';
+      const primaryBlob = isPicture
+        ? validation.value.pictureBlobName
+        : validation.value.audioBlobName;
 
-      if (!isValidRecordingId(recordingId)) {
+      const existingByBlob = await findExistingByMediaBlob(recordings, postType, primaryBlob);
+      if (existingByBlob) {
+        const sub = isPicture
+          ? { subtitleFilename: null, subtitleAvailable: false }
+          : await inspectSubtitleStatus(validation.value.audioBlobName);
+
+        const mergedUpdate = {
+          postId: existingByBlob.postId,
+          recordingId: existingByBlob.postId,
+          postType,
+          title: validation.value.title,
+          description: validation.value.description,
+          audioBlobName: isPicture ? null : validation.value.audioBlobName,
+          coverBlobName: isPicture ? null : validation.value.coverBlobName || existingByBlob.coverBlobName || null,
+          pictureBlobName: isPicture ? validation.value.pictureBlobName : null,
+          duration: isPicture ? 0 : validation.value.duration || existingByBlob.duration || 0,
+          status: validation.value.status,
+          subtitleFilename: sub.subtitleFilename,
+          subtitleAvailable: sub.subtitleAvailable,
+          subtitleCheckedAt: now,
+          updatedAt: now,
+        };
+
+        await recordings.updateOne(
+          { $or: [{ postId: existingByBlob.postId }, { recordingId: existingByBlob.recordingId }] },
+          { $set: mergedUpdate }
+        );
+
+        const savedDoc = normalizePostDoc({ ...existingByBlob, ...mergedUpdate });
+        await linkPostBlobsInAzure(savedDoc);
+
+        return sendJson(res, 201, { ok: true, recording: savedDoc, post: savedDoc }, 'no-store');
+      }
+
+      const requestedId =
+        typeof body.postId === 'string' && body.postId.trim()
+          ? body.postId.trim()
+          : typeof body.recordingId === 'string' && body.recordingId.trim()
+            ? body.recordingId.trim()
+            : '';
+
+      const postId = requestedId || generateRecordingSlugId(validation.value.title, postType);
+      if (!isValidRecordingId(postId)) {
         return sendError(res, 400, 'INVALID_ID', 'Post ID contains unsupported characters.');
       }
 
-      const isPicture = validation.value.postType === 'picture';
       const sub = isPicture
         ? { subtitleFilename: null, subtitleAvailable: false }
         : await inspectSubtitleStatus(validation.value.audioBlobName);
 
       const newDoc = {
-        recordingId,
-        postType: validation.value.postType || 'audio',
+        postId,
+        recordingId: postId,
+        postType,
         title: validation.value.title,
         description: validation.value.description,
-        audioBlobName: validation.value.audioBlobName || null,
-        coverBlobName: validation.value.coverBlobName || null,
-        pictureBlobName: validation.value.pictureBlobName || null,
-        duration: validation.value.duration || 0,
+        audioBlobName: isPicture ? null : validation.value.audioBlobName || null,
+        coverBlobName: isPicture ? null : validation.value.coverBlobName || null,
+        pictureBlobName: isPicture ? validation.value.pictureBlobName || null : null,
+        duration: isPicture ? 0 : validation.value.duration || 0,
         status: validation.value.status,
         subtitleFilename: sub.subtitleFilename,
         subtitleAvailable: sub.subtitleAvailable,
@@ -142,7 +319,8 @@ module.exports = async function handler(req, res) {
       }
 
       const { _id, ...cleanDoc } = newDoc;
-      return sendJson(res, 201, { ok: true, recording: cleanDoc }, 'no-store');
+      await linkPostBlobsInAzure(cleanDoc);
+      return sendJson(res, 201, { ok: true, recording: cleanDoc, post: cleanDoc }, 'no-store');
     }
 
     if (req.method === 'PUT' || req.method === 'PATCH') {
@@ -175,32 +353,59 @@ module.exports = async function handler(req, res) {
         return sendJson(res, 200, { ok: true, commentId, moderationStatus }, 'no-store');
       }
 
-      const recordingId =
-        typeof body.recordingId === 'string'
-          ? body.recordingId.trim()
-          : typeof req.query.id === 'string'
-            ? req.query.id.trim()
-            : '';
+      const targetId =
+        typeof body.postId === 'string' && body.postId.trim()
+          ? body.postId.trim()
+          : typeof body.recordingId === 'string' && body.recordingId.trim()
+            ? body.recordingId.trim()
+            : typeof req.query.id === 'string'
+              ? req.query.id.trim()
+              : '';
 
-      if (!isValidRecordingId(recordingId)) {
-        return sendError(res, 400, 'INVALID_ID', 'A valid recordingId is required.');
+      if (!isValidRecordingId(targetId)) {
+        return sendError(res, 400, 'INVALID_ID', 'A valid postId is required.');
       }
 
-      const validation = validateRecordingPayload(body, { isUpdate: true });
+      const existing = await findPostById(recordings, targetId);
+      if (!existing) {
+        return sendError(res, 404, 'NOT_FOUND', 'Post not found.');
+      }
+
+      const existingNormalized = normalizePostDoc(existing);
+      const validation = validateRecordingPayload(body, {
+        isUpdate: true,
+        existingPostType: existingNormalized.postType,
+      });
       if (!validation.valid) {
         return sendError(res, 400, 'VALIDATION_ERROR', validation.message, validation.details);
       }
 
-      const updates = { ...validation.value, updatedAt: new Date() };
-      if (updates.audioBlobName) {
-        const sub = await inspectSubtitleStatus(updates.audioBlobName);
-        updates.subtitleFilename = sub.subtitleFilename;
-        updates.subtitleAvailable = sub.subtitleAvailable;
-        updates.subtitleCheckedAt = new Date();
+      const updates = {
+        ...validation.value,
+        postId: existingNormalized.postId,
+        recordingId: existingNormalized.postId,
+        updatedAt: new Date(),
+      };
+
+      const nextType = updates.postType || existingNormalized.postType;
+      if (nextType === 'picture') {
+        updates.audioBlobName = null;
+        updates.coverBlobName = null;
+        updates.duration = 0;
+        updates.subtitleFilename = null;
+        updates.subtitleAvailable = false;
+      } else {
+        updates.pictureBlobName = null;
+        if (updates.audioBlobName) {
+          const sub = await inspectSubtitleStatus(updates.audioBlobName);
+          updates.subtitleFilename = sub.subtitleFilename;
+          updates.subtitleAvailable = sub.subtitleAvailable;
+          updates.subtitleCheckedAt = new Date();
+        }
       }
 
       const updated = await recordings.findOneAndUpdate(
-        { recordingId },
+        { $or: [{ postId: existingNormalized.postId }, { recordingId: existingNormalized.recordingId }] },
         { $set: updates },
         { returnDocument: 'after', projection: { _id: 0 } }
       );
@@ -209,7 +414,10 @@ module.exports = async function handler(req, res) {
         return sendError(res, 404, 'NOT_FOUND', 'Post not found.');
       }
 
-      return sendJson(res, 200, { ok: true, recording: updated }, 'no-store');
+      const normalizedUpdated = normalizePostDoc(updated);
+      await linkPostBlobsInAzure(normalizedUpdated);
+
+      return sendJson(res, 200, { ok: true, recording: normalizedUpdated, post: normalizedUpdated }, 'no-store');
     }
 
     if (req.method === 'DELETE') {
@@ -230,17 +438,35 @@ module.exports = async function handler(req, res) {
         return sendError(res, 400, 'INVALID_ID', 'A valid post id query parameter is required.');
       }
 
-      const del = await recordings.deleteOne({ recordingId: id });
-      if (del.deletedCount === 0) {
+      const existing = await findPostById(recordings, id);
+      if (!existing) {
         return sendError(res, 404, 'NOT_FOUND', 'Post not found.');
       }
 
+      const postDoc = normalizePostDoc(existing);
+      const canonicalId = postDoc.postId;
+
+      // 1. Delete the post's associated media blobs from Azure Blob Storage
+      const deletedBlobs = await deletePostMediaFromAzure(postDoc, recordings);
+
+      // 2. Delete the post document, its likes, and its comments from MongoDB
       await Promise.all([
-        likes.deleteMany({ recordingId: id }),
-        comments.deleteMany({ recordingId: id }),
+        recordings.deleteOne({ $or: [{ postId: canonicalId }, { recordingId: canonicalId }] }),
+        likes.deleteMany({ $or: [{ postId: canonicalId }, { recordingId: canonicalId }] }),
+        comments.deleteMany({ $or: [{ postId: canonicalId }, { recordingId: canonicalId }] }),
       ]);
 
-      return sendJson(res, 200, { ok: true, deletedRecordingId: id }, 'no-store');
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          deletedPostId: canonicalId,
+          deletedRecordingId: canonicalId,
+          deletedBlobs,
+        },
+        'no-store'
+      );
     }
   } catch (err) {
     handleUnexpectedError(res, err, `${req.method} /api/admin/manage`);

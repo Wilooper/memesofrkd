@@ -32,11 +32,13 @@ module.exports = async function handler(req, res) {
       const cols = await getCollections();
       recordingsCol = cols.recordings;
       recording = await recordingsCol.findOne(
-        { recordingId: id },
+        { $or: [{ postId: id }, { recordingId: id }] },
         {
           projection: {
             _id: 0,
+            postId: 1,
             recordingId: 1,
+            postType: 1,
             status: 1,
             audioBlobName: 1,
             subtitleFilename: 1,
@@ -48,17 +50,22 @@ module.exports = async function handler(req, res) {
       recordingsCol = null;
     }
 
-    if (recording && recording.status !== 'published' && !getAdminSession(req)) {
+    if (recording && (recording.postType === 'picture' || (recording.status !== 'published' && !getAdminSession(req)))) {
       return sendError(res, 404, 'NOT_FOUND', 'Recording not found.');
     }
 
     if (!recording) {
       const audioBlobs = await listContainerBlobs('audio');
-      const match = audioBlobs.find((b) => deriveRecordingIdFromBlobName(b.name) === id);
+      const match = audioBlobs.find(
+        (b) =>
+          (b.metadata && b.metadata.postid === id) ||
+          deriveRecordingIdFromBlobName(b.name) === id
+      );
       if (!match) {
         return sendError(res, 404, 'NOT_FOUND', 'Recording not found.');
       }
       recording = {
+        postId: id,
         recordingId: id,
         status: 'published',
         audioBlobName: match.name,
@@ -67,6 +74,7 @@ module.exports = async function handler(req, res) {
       };
     }
 
+    const canonicalId = recording.postId || recording.recordingId;
     const subtitleFilename = deriveSubtitleBlobName(recording.audioBlobName);
     if (!subtitleFilename) {
       return sendJson(
@@ -74,7 +82,8 @@ module.exports = async function handler(req, res) {
         200,
         {
           ok: true,
-          recordingId: recording.recordingId,
+          postId: canonicalId,
+          recordingId: canonicalId,
           subtitleAvailable: false,
           subtitleFilename: null,
           url: null,
@@ -89,7 +98,7 @@ module.exports = async function handler(req, res) {
       if (recordingsCol && (recording.subtitleAvailable !== false || recording.subtitleFilename !== subtitleFilename)) {
         await recordingsCol
           .updateOne(
-            { recordingId: recording.recordingId },
+            { $or: [{ postId: canonicalId }, { recordingId: canonicalId }] },
             {
               $set: {
                 subtitleFilename,
@@ -106,7 +115,8 @@ module.exports = async function handler(req, res) {
         200,
         {
           ok: true,
-          recordingId: recording.recordingId,
+          postId: canonicalId,
+          recordingId: canonicalId,
           subtitleAvailable: false,
           subtitleFilename,
           url: null,
@@ -125,7 +135,8 @@ module.exports = async function handler(req, res) {
           200,
           {
             ok: true,
-            recordingId: recording.recordingId,
+            postId: canonicalId,
+            recordingId: canonicalId,
             subtitleAvailable: false,
             subtitleFilename,
             url: null,
@@ -140,7 +151,8 @@ module.exports = async function handler(req, res) {
         200,
         {
           ok: true,
-          recordingId: recording.recordingId,
+          postId: canonicalId,
+          recordingId: canonicalId,
           subtitleAvailable: false,
           subtitleFilename,
           url: null,
@@ -158,7 +170,7 @@ module.exports = async function handler(req, res) {
     if (recordingsCol && (recording.subtitleAvailable !== true || recording.subtitleFilename !== subtitleFilename)) {
       await recordingsCol
         .updateOne(
-          { recordingId: recording.recordingId },
+          { $or: [{ postId: canonicalId }, { recordingId: canonicalId }] },
           {
             $set: {
               subtitleFilename,
@@ -175,7 +187,8 @@ module.exports = async function handler(req, res) {
       200,
       {
         ok: true,
-        recordingId: recording.recordingId,
+        postId: canonicalId,
+        recordingId: canonicalId,
         subtitleAvailable: true,
         subtitleFilename,
         url: sas.url,

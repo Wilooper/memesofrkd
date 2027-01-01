@@ -65,23 +65,28 @@ async function resolveAudioRecording(id, req) {
   try {
     const { recordings } = await getCollections();
     const doc = await recordings.findOne(
-      { recordingId: id },
-      { projection: { _id: 0, recordingId: 1, status: 1, audioBlobName: 1, postType: 1 } }
+      { $or: [{ postId: id }, { recordingId: id }] },
+      { projection: { _id: 0, postId: 1, recordingId: 1, status: 1, audioBlobName: 1, postType: 1 } }
     );
     if (doc) {
       if (doc.postType === 'picture' || !doc.audioBlobName) return null;
       if (doc.status !== 'published' && !getAdminSession(req)) return null;
-      return { recordingId: doc.recordingId, audioBlobName: doc.audioBlobName, isPublished: doc.status === 'published' };
+      const canonicalId = doc.postId || doc.recordingId;
+      return { postId: canonicalId, recordingId: canonicalId, audioBlobName: doc.audioBlobName, isPublished: doc.status === 'published' };
     }
   } catch (_) {
     // Fallback to direct Azure discovery
   }
 
   const audioBlobs = await listContainerBlobs('audio');
-  const match = audioBlobs.find((b) => deriveRecordingIdFromBlobName(b.name) === id);
+  const match = audioBlobs.find(
+    (b) =>
+      (b.metadata && b.metadata.postid === id) ||
+      deriveRecordingIdFromBlobName(b.name) === id
+  );
   if (!match) return null;
 
-  return { recordingId: id, audioBlobName: match.name, isPublished: true };
+  return { postId: id, recordingId: id, audioBlobName: match.name, isPublished: true };
 }
 
 module.exports = async function handler(req, res) {

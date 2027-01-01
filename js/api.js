@@ -87,6 +87,7 @@
       return requestJson('/api/likes', {
         method: 'POST',
         body: {
+          postId: recordingId,
           recordingId,
           visitorId: getOrCreateVisitorId(),
         },
@@ -100,7 +101,13 @@
     submitComment({ recordingId, displayName, text, website }) {
       return requestJson('/api/comments', {
         method: 'POST',
-        body: { recordingId, displayName, text, website: website || '' },
+        body: {
+          postId: recordingId,
+          recordingId,
+          displayName,
+          text,
+          website: website || '',
+        },
       });
     },
 
@@ -163,10 +170,13 @@
       );
     },
 
-    adminRequestUploadUrl({ mediaType, fileName, fileSize }) {
+    adminRequestUploadUrl({ mediaType, fileName, fileSize, postType, linkedAudioBlob }) {
+      const body = { mediaType, fileName, fileSize };
+      if (postType) body.postType = postType;
+      if (linkedAudioBlob) body.linkedAudioBlob = linkedAudioBlob;
       return requestJson('/api/admin/upload', {
         method: 'POST',
-        body: { mediaType, fileName, fileSize },
+        body,
       });
     },
 

@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/css/style.css?v=6">
+  <link rel="stylesheet" href="/css/style.css?v=7">
 </head>
 <body>
   <div class="page-shell">
@@ -76,7 +76,7 @@
         <div class="admin-top-bar">
           <div>
             <h1 class="dashboard-title">Studio Manager</h1>
-            <p class="dashboard-subtitle">Upload audio, covers, subtitles, or picture posts directly to private Azure Blob Storage.</p>
+            <p class="dashboard-subtitle">Each post gets its own unique ID in MongoDB linking its media, cover, title, description, likes, and comments.</p>
           </div>
           <div class="admin-top-actions">
             <button type="button" id="refresh-subtitles-btn" class="btn btn-secondary btn-sm">Refresh subtitle status</button>
@@ -93,38 +93,69 @@
             <button type="button" id="editor-reset-btn" class="link-btn">Reset form</button>
           </div>
 
-          <!-- Direct Azure Upload Strip -->
-          <div class="upload-grid upload-grid-four">
-            <div class="upload-box">
-              <p class="upload-title">Audio file</p>
-              <p class="upload-hint">Container: audio (.m4a, .mp3, .wav, .ogg)</p>
-              <input type="file" id="upload-audio-input" accept=".m4a,.mp3,.wav,.ogg,.aac,.flac,.opus,.webm,audio/*" class="file-input">
-              <button type="button" id="upload-audio-btn" class="btn btn-secondary btn-sm">Upload audio</button>
-              <p id="upload-audio-status" class="upload-status"></p>
-            </div>
+          <!-- Strict Post Type Switcher -->
+          <div class="post-type-switcher" role="tablist" aria-label="Post type">
+            <button
+              type="button"
+              id="tab-post-audio"
+              class="post-type-tab is-active"
+              role="tab"
+              aria-selected="true"
+            >
+              Audio Post (Audio + Cover)
+            </button>
+            <button
+              type="button"
+              id="tab-post-picture"
+              class="post-type-tab"
+              role="tab"
+              aria-selected="false"
+            >
+              Picture Post (Separate)
+            </button>
+          </div>
 
-            <div class="upload-box">
-              <p class="upload-title">Picture post</p>
-              <p class="upload-hint">Container: pictures (.jpg, .png, .webp, .gif)</p>
-              <input type="file" id="upload-picture-input" accept=".jpg,.jpeg,.png,.webp,.gif,image/*" class="file-input">
-              <button type="button" id="upload-picture-btn" class="btn btn-secondary btn-sm">Upload picture</button>
-              <p id="upload-picture-status" class="upload-status"></p>
-            </div>
+          <!-- Audio Post Upload Panel (Audio + Linked Cover + Optional Subtitle ONLY) -->
+          <div id="audio-upload-panel" class="upload-panel">
+            <p class="upload-panel-note">Upload an audio recording and optionally attach its cover image here. The cover is automatically linked to this audio post in Azure and MongoDB. Picture posts are created separately.</p>
+            <div class="upload-grid">
+              <div class="upload-box">
+                <p class="upload-title">Audio file</p>
+                <p class="upload-hint">Container: audio (.m4a, .mp3, .wav, .ogg)</p>
+                <input type="file" id="upload-audio-input" accept=".m4a,.mp3,.wav,.ogg,.aac,.flac,.opus,.webm,audio/*" class="file-input">
+                <button type="button" id="upload-audio-btn" class="btn btn-secondary btn-sm">Upload audio</button>
+                <p id="upload-audio-status" class="upload-status"></p>
+              </div>
 
-            <div class="upload-box">
-              <p class="upload-title">Audio cover</p>
-              <p class="upload-hint">Container: covers (.jpg, .png, .webp)</p>
-              <input type="file" id="upload-cover-input" accept=".jpg,.jpeg,.png,.webp,image/*" class="file-input">
-              <button type="button" id="upload-cover-btn" class="btn btn-secondary btn-sm">Upload cover</button>
-              <p id="upload-cover-status" class="upload-status"></p>
-            </div>
+              <div class="upload-box">
+                <p class="upload-title">Audio cover (optional)</p>
+                <p class="upload-hint">Container: covers — auto-linked to this audio (.jpg, .png, .webp)</p>
+                <input type="file" id="upload-cover-input" accept=".jpg,.jpeg,.png,.webp,image/*" class="file-input">
+                <button type="button" id="upload-cover-btn" class="btn btn-secondary btn-sm">Upload cover</button>
+                <p id="upload-cover-status" class="upload-status"></p>
+              </div>
 
-            <div class="upload-box">
-              <p class="upload-title">Subtitle file</p>
-              <p class="upload-hint">Container: subtitles (matching .vtt)</p>
-              <input type="file" id="upload-subtitle-input" accept=".vtt,text/vtt" class="file-input">
-              <button type="button" id="upload-subtitle-btn" class="btn btn-secondary btn-sm">Upload subtitle</button>
-              <p id="upload-subtitle-status" class="upload-status"></p>
+              <div class="upload-box">
+                <p class="upload-title">Subtitle file (optional)</p>
+                <p class="upload-hint">Container: subtitles — auto-linked .vtt</p>
+                <input type="file" id="upload-subtitle-input" accept=".vtt,text/vtt" class="file-input">
+                <button type="button" id="upload-subtitle-btn" class="btn btn-secondary btn-sm">Upload subtitle</button>
+                <p id="upload-subtitle-status" class="upload-status"></p>
+              </div>
+            </div>
+          </div>
+
+          <!-- Picture Post Upload Panel (Picture ONLY — no audio or cover allowed) -->
+          <div id="picture-upload-panel" class="upload-panel hidden">
+            <p class="upload-panel-note">Upload a standalone picture post. Picture posts cannot include an audio file or audio cover.</p>
+            <div class="upload-grid upload-grid-single">
+              <div class="upload-box">
+                <p class="upload-title">Picture file</p>
+                <p class="upload-hint">Container: pictures (.jpg, .png, .webp, .gif)</p>
+                <input type="file" id="upload-picture-input" accept=".jpg,.jpeg,.png,.webp,.gif,image/*" class="file-input">
+                <button type="button" id="upload-picture-btn" class="btn btn-secondary btn-sm">Upload picture</button>
+                <p id="upload-picture-status" class="upload-status"></p>
+              </div>
             </div>
           </div>
 
@@ -167,7 +198,7 @@
               </div>
 
               <div class="field-group">
-                <label for="rec-cover-blob" class="field-label">Cover blob filename (optional)</label>
+                <label for="rec-cover-blob" class="field-label">Linked cover blob filename (optional)</label>
                 <input type="text" id="rec-cover-blob" class="text-input" maxlength="200" placeholder="recording-final.jpg">
               </div>
 
@@ -205,14 +236,14 @@
             <h2 class="section-title">Managed Posts</h2>
             <span id="admin-recordings-count" class="section-meta"></span>
           </div>
-          <div id="admin-recordings-empty" class="inline-state hidden">No metadata entries created yet. Files uploaded directly to Azure still appear automatically on the site.</div>
+          <div id="admin-recordings-empty" class="inline-state hidden">No posts found yet. Create an Audio Post or Picture Post above.</div>
           <div class="table-wrap">
             <table class="admin-table" id="admin-recordings-table">
               <thead>
                 <tr>
-                  <th>Title</th>
+                  <th>Title &amp; Post ID</th>
                   <th>Type</th>
-                  <th>Media Blob</th>
+                  <th>Media &amp; Cover</th>
                   <th>Subtitles</th>
                   <th>Status</th>
                   <th>Actions</th>
@@ -243,7 +274,7 @@
     </footer>
   </div>
 
-  <script src="/js/api.js?v=3" defer></script>
-  <script src="/js/admin.js?v=3" defer></script>
+  <script src="/js/api.js?v=4" defer></script>
+  <script src="/js/admin.js?v=5" defer></script>
 </body>
 </html>

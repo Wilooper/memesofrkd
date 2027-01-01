@@ -3,7 +3,13 @@
 const { getConfig } = require('../../lib/config');
 const { requireAdmin } = require('../../lib/auth');
 const { generateUploadSasUrl } = require('../../lib/azure');
-const { sanitizeUploadFileName, getContentTypeForBlob } = require('../../lib/validation');
+const {
+  isValidBlobName,
+  sanitizeUploadFileName,
+  deriveLinkedCoverBlobName,
+  deriveSubtitleBlobName,
+  getContentTypeForBlob,
+} = require('../../lib/validation');
 const { checkRateLimit } = require('../../lib/rateLimit');
 const {
   allowMethods,
@@ -41,6 +47,9 @@ module.exports = async function handler(req, res) {
 
     const body = await readJsonBody(req, 16 * 1024);
     const mediaType = typeof body.mediaType === 'string' ? body.mediaType.trim().toLowerCase() : '';
+    const postType = typeof body.postType === 'string' ? body.postType.trim().toLowerCase() : '';
+    const linkedAudioBlob =
+      typeof body.linkedAudioBlob === 'string' ? body.linkedAudioBlob.trim() : '';
     const rawFileName = typeof body.fileName === 'string' ? body.fileName.trim() : '';
     const fileSize = Number(body.fileSize || 0);
 
@@ -54,7 +63,50 @@ module.exports = async function handler(req, res) {
       );
     }
 
-    const blobName = sanitizeUploadFileName(rawFileName, mediaType);
+    // Enforce strict post-type separation on upload
+    if (postType === 'audio' && mediaType === 'picture') {
+      return sendError(
+        res,
+        400,
+        'MIXED_POST_TYPE',
+        'Cannot upload a picture post inside an Audio Post. Switch to Picture Post instead.'
+      );
+    }
+    if (postType === 'picture' && mediaType !== 'picture') {
+      return sendError(
+        res,
+        400,
+        'MIXED_POST_TYPE',
+        'Picture Posts only accept picture files. Switch to Audio Post to upload audio, covers, or subtitles.'
+      );
+    }
+
+    // Link cover and subtitle blob names to the audio blob's exact stem in Azure
+    let blobName = null;
+    if (mediaType === 'cover' && linkedAudioBlob) {
+      if (!isValidBlobName(linkedAudioBlob, 'audio')) {
+        return sendError(
+          res,
+          400,
+          'INVALID_LINKED_AUDIO',
+          'Linked audio blob filename is invalid.'
+        );
+      }
+      blobName = deriveLinkedCoverBlobName(linkedAudioBlob, rawFileName);
+    } else if (mediaType === 'subtitle' && linkedAudioBlob) {
+      if (!isValidBlobName(linkedAudioBlob, 'audio')) {
+        return sendError(
+          res,
+          400,
+          'INVALID_LINKED_AUDIO',
+          'Linked audio blob filename is invalid.'
+        );
+      }
+      blobName = deriveSubtitleBlobName(linkedAudioBlob);
+    } else {
+      blobName = sanitizeUploadFileName(rawFileName, mediaType);
+    }
+
     if (!blobName) {
       return sendError(
         res,
@@ -87,6 +139,8 @@ module.exports = async function handler(req, res) {
       {
         ok: true,
         mediaType,
+        postType: postType || (mediaType === 'picture' ? 'picture' : 'audio'),
+        linkedAudioBlob: linkedAudioBlob || null,
         blobName: upload.blobName,
         container: upload.container,
         uploadUrl: upload.uploadUrl,

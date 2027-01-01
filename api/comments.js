@@ -3,12 +3,8 @@
 const crypto = require('crypto');
 const { getConfig } = require('../lib/config');
 const { getCollections } = require('../lib/mongodb');
-const { listContainerBlobs } = require('../lib/azure');
-const {
-  isValidRecordingId,
-  deriveRecordingIdFromBlobName,
-  validateCommentPayload,
-} = require('../lib/validation');
+const { resolvePostForEngagement } = require('../lib/posts');
+const { isValidRecordingId, validateCommentPayload } = require('../lib/validation');
 const { checkRateLimit } = require('../lib/rateLimit');
 const {
   allowMethods,
@@ -18,27 +14,6 @@ const {
   sendError,
   handleUnexpectedError,
 } = require('../lib/responses');
-
-async function postExistsForEngagement(recordingsCol, recordingId) {
-  const inDb = await recordingsCol.findOne(
-    { recordingId, status: 'published' },
-    { projection: { _id: 1 } }
-  );
-  if (inDb) return true;
-
-  try {
-    const [audioBlobs, pictureBlobs] = await Promise.all([
-      listContainerBlobs('audio'),
-      listContainerBlobs('pictures').catch(() => []),
-    ]);
-    if (audioBlobs.some((b) => deriveRecordingIdFromBlobName(b.name) === recordingId)) {
-      return true;
-    }
-    return pictureBlobs.some((b) => deriveRecordingIdFromBlobName(b.name, 'pic') === recordingId);
-  } catch (_) {
-    return false;
-  }
-}
 
 module.exports = async function handler(req, res) {
   if (!allowMethods(req, res, ['GET', 'POST'])) return;
@@ -52,18 +27,27 @@ module.exports = async function handler(req, res) {
     const { recordings, comments } = await getCollections();
 
     if (req.method === 'GET') {
-      const id = typeof req.query.id === 'string' ? req.query.id.trim() : '';
+      const id =
+        typeof req.query.postId === 'string' && req.query.postId.trim()
+          ? req.query.postId.trim()
+          : typeof req.query.id === 'string'
+            ? req.query.id.trim()
+            : '';
       if (!isValidRecordingId(id)) {
         return sendError(res, 400, 'INVALID_ID', 'A valid post id query parameter is required.');
       }
 
       const items = await comments
-        .find({ recordingId: id, moderationStatus: 'approved' })
+        .find({
+          $or: [{ postId: id }, { recordingId: id }],
+          moderationStatus: 'approved',
+        })
         .sort({ createdAt: -1 })
         .limit(100)
         .project({
           _id: 0,
           commentId: 1,
+          postId: 1,
           recordingId: 1,
           displayName: 1,
           text: 1,
@@ -71,13 +55,20 @@ module.exports = async function handler(req, res) {
         })
         .toArray();
 
+      const normalized = items.map((item) => ({
+        ...item,
+        postId: item.postId || item.recordingId,
+        recordingId: item.postId || item.recordingId,
+      }));
+
       return sendJson(
         res,
         200,
         {
           ok: true,
+          postId: id,
           recordingId: id,
-          comments: items,
+          comments: normalized,
         },
         'public, s-maxage=15, stale-while-revalidate=30'
       );
@@ -98,14 +89,16 @@ module.exports = async function handler(req, res) {
     }
 
     const { recordingId, displayName, text } = validation.value;
-    const exists = await postExistsForEngagement(recordings, recordingId);
-    if (!exists) {
+    const post = await resolvePostForEngagement(recordings, recordingId);
+    if (!post) {
       return sendError(res, 404, 'NOT_FOUND', 'Post not found.');
     }
 
+    const canonicalId = post.postId;
     const commentDoc = {
       commentId: `cmt_${crypto.randomBytes(8).toString('hex')}`,
-      recordingId,
+      postId: canonicalId,
+      recordingId: canonicalId,
       displayName,
       text,
       moderationStatus: 'approved',
@@ -121,6 +114,7 @@ module.exports = async function handler(req, res) {
         ok: true,
         comment: {
           commentId: commentDoc.commentId,
+          postId: commentDoc.postId,
           recordingId: commentDoc.recordingId,
           displayName: commentDoc.displayName,
           text: commentDoc.text,
