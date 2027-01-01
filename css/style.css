@@ -1456,3 +1456,185 @@ textarea:focus-visible {
     grid-template-columns: 1fr;
   }
 }
+
+/* ==========================================================================
+   Mobile-First Polish & Centered Player Controls (Instagram / Mobile Web)
+   ========================================================================== */
+
+button,
+.icon-btn,
+.play-btn,
+.like-btn,
+.control-pill,
+.back-btn,
+.post-card-btn {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.cover-frame {
+  background-color: #ffffff;
+}
+
+.cover-image {
+  object-fit: contain;
+  background-color: #ffffff;
+}
+
+@media (max-width: 780px) {
+  .container {
+    padding: 0 14px;
+  }
+
+  .header-inner {
+    height: 56px;
+  }
+
+  .main-content {
+    padding-top: 16px;
+    padding-bottom: 44px;
+  }
+
+  .player-stage {
+    padding: 20px 16px;
+    border-radius: 16px;
+  }
+
+  .stage-grid {
+    gap: 18px;
+  }
+
+  .cover-frame {
+    max-width: 210px;
+    border-radius: 14px;
+  }
+
+  .recording-meta-top {
+    justify-content: center;
+  }
+
+  .recording-title,
+  .recording-description {
+    text-align: center;
+  }
+
+  .recording-title {
+    font-size: 1.42rem;
+  }
+
+  .recording-description {
+    font-size: 0.92rem;
+    margin-bottom: 18px;
+  }
+
+  .seek-wrapper {
+    height: 30px;
+  }
+
+  .seek-slider {
+    height: 30px;
+  }
+
+  .seek-slider::-webkit-slider-thumb {
+    width: 18px;
+    height: 18px;
+  }
+
+  .seek-slider::-moz-range-thumb {
+    width: 18px;
+    height: 18px;
+  }
+
+  .controls-bar {
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 16px;
+    width: 100%;
+  }
+
+  .transport-group {
+    width: 100%;
+    justify-content: center;
+    gap: 18px;
+  }
+
+  .play-btn {
+    width: 56px;
+    height: 56px;
+  }
+
+  .icon-btn {
+    width: 44px;
+    height: 44px;
+  }
+
+  .utility-group {
+    width: 100%;
+    justify-content: center;
+    gap: 12px;
+  }
+
+  .speed-select,
+  .control-pill {
+    height: 40px;
+    padding: 0 14px;
+    font-size: 0.9rem;
+  }
+
+  .volume-control {
+    justify-content: center;
+    gap: 10px;
+  }
+
+  .volume-slider {
+    width: 112px;
+    height: 5px;
+  }
+
+  .stage-footer {
+    justify-content: center;
+    margin-top: 20px;
+    padding-top: 16px;
+  }
+
+  .like-wrapper {
+    width: 100%;
+    justify-content: center;
+    flex-wrap: wrap;
+  }
+
+  .like-btn {
+    height: 40px;
+    padding: 0 18px;
+  }
+
+  .picture-nav-row {
+    justify-content: center;
+  }
+
+  .posts-grid {
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+
+  .text-input,
+  .textarea-input {
+    font-size: 16px;
+  }
+
+  .form-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .form-actions .btn-primary {
+    width: 100%;
+    height: 44px;
+  }
+
+  .admin-top-bar {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
